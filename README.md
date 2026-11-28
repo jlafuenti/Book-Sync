@@ -128,6 +128,7 @@ of reading position. Clients are thin — they read and write position through t
 | `web/` | Vite · React 18 | Web app (responsive — same codebase serves desktop and mobile) |
 | `android/` | Kotlin · Jetpack Compose | Android reader/listener client |
 | `jetson/` | Python | Remote transcription worker (optional, separate host) |
+| `integrations/music-assistant/` | Python · aiohttp | Music Assistant provider: Tandem audiobooks on Music Assistant speakers, with position sync (optional) |
 
 ## Quick start
 
@@ -388,6 +389,8 @@ Tests run in CI on every PR and on every push to `main`. **Write a failing test 
 - **Android:** `cd android && ./gradlew :app:testDebugUnitTest`.
 - **Jetson:** `cd jetson && python -m pytest test_server.py -v` — runs in CI too, path-filtered on
   `jetson/**`.
+- **Music Assistant provider:** `cd integrations/music-assistant && python -m pytest -q` (Python
+  3.14, `requirements-dev.txt`) — runs in CI too, path-filtered on `integrations/music-assistant/**`.
 - **Coverage gates**, which differ per platform: **server** and **web** have a global floor plus
   per-PR **patch coverage** (changed lines ≥80%); **Android** has only a Kover line-coverage floor
   — there is no patch gate; **Jetson** has none. Full policy, the fixtures/helpers available, and
