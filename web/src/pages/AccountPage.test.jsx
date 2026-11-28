@@ -20,19 +20,26 @@ import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, PASSWORD_POLICY_MESSAGE } fro
  * the session.
  */
 
-const { deleteAccountMock, changePasswordMock } = vi.hoisted(() => ({
+const { deleteAccountMock, changePasswordMock, getApiKeysMock } = vi.hoisted(() => ({
     deleteAccountMock: vi.fn(),
     changePasswordMock: vi.fn(),
+    getApiKeysMock: vi.fn(),
 }))
 
 vi.mock('../api', () => ({
     deleteAccount: deleteAccountMock,
     changePassword: changePasswordMock,
+    // Connected apps (issue #966) loads its list on mount.
+    getApiKeys: getApiKeysMock,
+    createApiKey: vi.fn(),
+    revokeApiKey: vi.fn(),
 }))
 
 beforeEach(() => {
     deleteAccountMock.mockReset()
     changePasswordMock.mockReset()
+    getApiKeysMock.mockReset()
+    getApiKeysMock.mockResolvedValue([])
     vi.restoreAllMocks()
 })
 
@@ -358,5 +365,22 @@ describe('AccountPage — demo account (issue #963)', () => {
     it('shows no demo note to an ordinary user', () => {
         renderPage()
         expect(screen.queryByTestId('demo-account-note')).toBeNull()
+    })
+
+    it('offers no connected apps, and does not ask for the key list', () => {
+        renderPage({ user: demo })
+        expect(screen.queryByTestId('connected-apps')).toBeNull()
+        expect(getApiKeysMock).not.toHaveBeenCalled()
+    })
+})
+
+// Issue #966: per-user API keys for a headless client such as Music Assistant.
+describe('AccountPage — connected apps (issue #966)', () => {
+    it('shows the connected apps card to an ordinary user', async () => {
+        renderPage()
+        expect(screen.getByTestId('connected-apps')).toBeInTheDocument()
+        expect(screen.getByRole('heading', { name: /connected apps/i })).toBeInTheDocument()
+        await waitFor(() => expect(getApiKeysMock).toHaveBeenCalledTimes(1))
+        expect(await screen.findByText(/no connected apps yet/i)).toBeInTheDocument()
     })
 })
