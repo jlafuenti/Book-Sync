@@ -4,7 +4,7 @@ Pydantic schemas for API request/response validation.
 
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Generic, Optional, List, TypeVar
+from typing import Any, Generic, Literal, Optional, List, TypeVar
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from models.book import PairStatus
 from models.bookmark import BookmarkSource
@@ -128,6 +128,45 @@ class InviteCreateResponse(InviteResponse):
     """The create response, and the only place a code is ever returned."""
 
     code: str
+
+
+class ApiKeyCreate(BaseModel):
+    """Body for `POST /api/auth/api-keys` (issue #966)."""
+
+    #: Trimmed before the length check, so "   " is empty rather than a name.
+    name: str = Field(..., min_length=1, max_length=100)
+    #: Re-checked even though the caller holds a valid access token, as for
+    #: `AccountDelete`: a key outlives the session that made it, so a token left
+    #: on a borrowed device must not be enough to mint one. Unbounded like the
+    #: other password fields, so no valid password is refused for its length.
+    password: str
+    #: How long the key lives. Only the lifetimes the web offers; omitted or
+    #: null means it never expires.
+    expires_in_days: Optional[Literal[30, 90, 180, 365]] = None
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _strip(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+
+class ApiKeyResponse(BaseModel):
+    """One API key as the Connected apps list shows it. **No key and no hash**:
+    the row holds only the hash, and the plaintext existed for one response."""
+
+    id: int
+    name: str
+    key_prefix: str
+    created_at: datetime
+    last_used_at: Optional[datetime] = None
+    #: Null never expires. A key past this is still listed, and refused.
+    expires_at: Optional[datetime] = None
+
+
+class ApiKeyCreateResponse(ApiKeyResponse):
+    """The create response, and the only place a key is ever returned."""
+
+    key: str
 
 
 class UserLogin(BaseModel):

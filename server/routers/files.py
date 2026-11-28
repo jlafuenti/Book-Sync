@@ -22,7 +22,7 @@ from models.user import User
 from models.book import EBook, AudioBook, BookPair
 from models.sync_map import SyncMap, SyncPoint
 from schemas import SyncMapResponse, SyncMapWordsResponse, SyncPointWordsResponse
-from routers.auth import get_current_user, session_is_live
+from routers.auth import authenticate_api_key, get_current_user, is_api_key, session_is_live
 from utils import safe_join
 
 router = APIRouter(prefix="/api/files", tags=["files"])
@@ -60,7 +60,15 @@ async def _resolve_media_user(
     auth_header = request.headers.get("authorization", "") if request else ""
 
     if auth_header.lower().startswith("bearer "):
-        payload = _decode_or_401(auth_header[7:])
+        bearer = auth_header[7:]
+        if is_api_key(bearer):
+            # Issue #966. The same resolver `get_current_user` uses, so a key's
+            # kill switches, its forced-reset refusal and its route allow-list
+            # are the same here as everywhere else. Header only: a key in
+            # `?token=` falls through to the media-token decode below and is
+            # refused as an undecodable token.
+            return await authenticate_api_key(request, db, bearer)
+        payload = _decode_or_401(bearer)
         if payload.get("type") != "access":
             raise HTTPException(status_code=401, detail="Invalid token")
     elif token_query:

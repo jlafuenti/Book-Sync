@@ -1846,6 +1846,68 @@ describe('invite endpoints', () => {
     })
 })
 
+describe('API key endpoints (issue #966)', () => {
+    beforeEach(() => localStorage.setItem('tandem_token', 'access-1'))
+
+    it('createApiKey POSTs the name and returns the key the server minted', async () => {
+        const fetchMock = vi.fn().mockResolvedValue({
+            ok: true, status: 201,
+            json: async () => ({ id: 4, name: 'Speaker', key_prefix: 'tandem_abcde', key: 'tandem_example-key' }),
+        })
+        vi.stubGlobal('fetch', fetchMock)
+        const { createApiKey } = await import('./api')
+
+        const made = await createApiKey('Speaker', 'pw', 30)
+
+        expect(made.key).toBe('tandem_example-key')
+        expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/auth\/api-keys$/)
+        expect(fetchMock.mock.calls[0][1].method).toBe('POST')
+        expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ name: 'Speaker', password: 'pw', expires_in_days: 30 })
+    })
+
+    it('createApiKey surfaces the server detail on a refusal', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(
+            jsonErrorResponse(409, 'You already have 20 API keys.')))
+        const { createApiKey } = await import('./api')
+
+        await expect(createApiKey('x')).rejects.toThrow('You already have 20 API keys.')
+    })
+
+    it('getApiKeys returns the list', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+            ok: true, status: 200, json: async () => [{ id: 1, name: 'a' }],
+        }))
+        const { getApiKeys } = await import('./api')
+
+        expect(await getApiKeys()).toEqual([{ id: 1, name: 'a' }])
+    })
+
+    it('getApiKeys surfaces the server detail on a refusal', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonErrorResponse(403, 'demo_account_locked')))
+        const { getApiKeys } = await import('./api')
+
+        await expect(getApiKeys()).rejects.toThrow('demo_account_locked')
+    })
+
+    it('revokeApiKey DELETEs the id and tolerates the empty 204', async () => {
+        const fetchMock = vi.fn().mockResolvedValue({ ok: true, status: 204, json: async () => { throw new Error('no body') } })
+        vi.stubGlobal('fetch', fetchMock)
+        const { revokeApiKey } = await import('./api')
+
+        await revokeApiKey(9)
+
+        expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/auth\/api-keys\/9$/)
+        expect(fetchMock.mock.calls[0][1].method).toBe('DELETE')
+    })
+
+    it('revokeApiKey throws with the server detail', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonErrorResponse(404, 'API key not found')))
+        const { revokeApiKey } = await import('./api')
+
+        await expect(revokeApiKey(9)).rejects.toThrow('API key not found')
+    })
+})
+
 // ---------------------------------------------------------------------------
 // The error contract (issue #275)
 //

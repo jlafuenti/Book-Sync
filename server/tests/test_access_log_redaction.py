@@ -112,3 +112,13 @@ def test_the_filter_is_actually_attached_in_main():
         "main.py must attach AccessLogSecretFilter to uvicorn.access -- unattached, "
         "every test in this file still passes and every token still reaches the log"
     )
+
+
+def test_an_api_key_misplaced_in_the_query_is_redacted():
+    """Issue #966: a key belongs in the Authorization header, which the access
+    log never writes, and the server refuses one in `?token=`. A client that
+    puts it there anyway must not leave it in the log either."""
+    key = "tandem_example-key"
+    rec = _record(f"/api/files/audiobook/3?token={key}")
+    AccessLogSecretFilter().filter(rec)
+    assert key not in rec.getMessage()

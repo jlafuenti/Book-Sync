@@ -106,6 +106,58 @@ resources in one round-trip (the library grid mints every visible cover at once)
 keyed `"<type>:<id>"`. Both responses carry `expires_in` in seconds. The token belongs to the same
 session as the access token that requested it, so revoking the session kills the media URLs too.
 
+### API keys (issue #966)
+
+A headless client that cannot do the interactive login — the first is a
+Music Assistant provider, and a script you write is another —
+authenticates with a per-user **API key** instead. Make one on the web under **Account → Connected
+apps → Connect an app**. The key is shown once, at creation; the server keeps only its SHA-256, so
+copy it then. Send it exactly like an access token:
+
+```
+Authorization: Bearer tandem_<your key>
+```
+
+Header only. A key in `?token=` is refused (`401`): that parameter is for the resource-scoped media
+tokens above, and a URL ends up in logs and browser history.
+
+**Scope.** A key is the user it belongs to, but it reaches only these routes, and the check fails
+closed — every other route, including any added later, answers `403 {"detail": "api_key_scope"}`:
+
+| Route | For |
+|---|---|
+| `GET /api/auth/me` | Who the key belongs to |
+| `GET /api/library/audiobooks`, `GET /api/library/audiobooks/{book_id}`, `GET /api/library/audiobooks/{book_id}/chapters` | Browsing the audiobooks |
+| `GET /api/files/audiobook/{audiobook_id}` (Range requests too), `GET /api/files/covers/{filename}` | Streaming audio and covers |
+| `GET` and `PUT /api/sync/position/{scope}/{ident}`, `GET /api/sync/positions`, `GET /api/sync/audio-to-epub/{pair_id}` | Reading and saving that user's positions |
+
+So a key cannot reach an admin or editor route whatever its user's role, cannot change the account
+(password, profile, deletion, sign-out), cannot mint media tokens, and cannot make, list or revoke
+keys. Methods are matched exactly: `HEAD` is not `GET`. How to write positions from such a client
+is in [position-sync-contract.md](position-sync-contract.md), "Headless clients".
+
+**Managing keys** — session only, and refused for the `demo` account (`403 demo_account_locked`):
+
+- `POST /api/auth/api-keys` `{"name": "Music Assistant", "password": "<your account password>", "expires_in_days": 90}` → `201` with `id`, `name`, `key_prefix`,
+  `created_at`, `last_used_at`, `expires_at` and `key`. `expires_in_days` is 30, 90, 180 or 365;
+  omitted or `null`, the key never expires. An expired key answers `401` and stays in the list
+  until it is revoked. A key also answers `401` once its account is given the `demo` role. The name is trimmed and must be 1–100 characters. A user
+  may hold 20 live keys; the 21st is `409`.
+  The password is re-checked because a key outlives the session that made it; a wrong one is `403`,
+  and repeated failures answer `429` from the same per-user bucket as a password change. The
+  response is sent `Cache-Control: no-store`.
+- `GET /api/auth/api-keys` → the caller's live keys, newest first, without `key`. `last_used_at` is
+  refreshed at most every five minutes.
+- `DELETE /api/auth/api-keys/{id}` → `204`. Another user's key, an unknown id or an already
+  revoked key is `404`.
+
+**What ends a key.** Revoking it. And the account-wide kill switch: a key is bound to the
+account's `token_version` when it is made, so a password change, an admin password reset and
+`POST /api/auth/logout-all` end every key along with every session. A per-device
+`POST /api/auth/logout` does not. A deactivated account's keys are `401`, and an account flagged
+`must_reset_password` gets `403 password_reset_required` from a key on every route, including
+`GET /api/auth/me`. Deleting the account deletes its keys.
+
 ### Forced password reset
 
 The bootstrap superadmin (and any admin-reset account) is flagged `must_reset_password`. Until the

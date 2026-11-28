@@ -160,3 +160,29 @@ export async function deleteAccount(password) {
     clearTokens();
 }
 
+
+/**
+ * API keys -- "Connected apps" on the Account page (issue #966). For a headless
+ * client such as Music Assistant, which sends one as `Authorization: Bearer`.
+ * `createApiKey` is the one and only time a key is returned; the server keeps
+ * only its hash, and the list carries a display prefix instead.
+ */
+export async function createApiKey(name, password, expiresInDays = null) {
+    const resp = await fetchWithAuth(`${API_BASE}/auth/api-keys`, {
+        method: 'POST',
+        // The password is re-checked server-side: a key outlives this session.
+        // `expires_in_days` null means the key never expires.
+        body: JSON.stringify({ name, password, expires_in_days: expiresInDays }),
+    });
+    return jsonOrThrow(resp, 'Failed to create API key');
+}
+
+export async function getApiKeys() {
+    const resp = await fetchWithAuth(`${API_BASE}/auth/api-keys`);
+    return jsonOrThrow(resp, 'Failed to load API keys');
+}
+
+export async function revokeApiKey(id) {
+    const resp = await fetchWithAuth(`${API_BASE}/auth/api-keys/${id}`, { method: 'DELETE' });
+    if (!resp.ok) throw new Error(await errorMessage(resp, 'Failed to revoke API key'));
+}

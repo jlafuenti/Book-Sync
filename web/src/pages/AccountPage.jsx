@@ -2,6 +2,7 @@ import React, { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { deleteAccount } from '../api'
 import ChangePasswordForm from '../components/ChangePasswordForm'
+import ConnectedApps from '../components/ConnectedApps'
 import { COMMUNITY_DISCORD_URL } from '../lib/community'
 import { isDemoUser } from '../roles'
 import { useTourAnchor, useTourScreen, TourAnchors, TourScreens } from '../tour/anchors'
@@ -133,6 +134,9 @@ export default function AccountPage({ user, onAccountDeleted, onPasswordChanged 
                         </ChangePasswordForm>
                     )}
                 </div>
+
+                {/* Issue #966: API keys for a headless client such as Music Assistant. */}
+                <ConnectedApps user={user} />
             </>)}
 
             {/* Issue #714: the community Discord, also on the Android Account screen. */}

@@ -3,6 +3,7 @@ Authentication router: register, login, refresh tokens, get current user.
 Includes role-based access control dependencies.
 """
 
+import hashlib
 import logging
 import secrets
 from datetime import datetime, timedelta
@@ -15,14 +16,16 @@ import jwt
 from jwt import PyJWTError as JWTError
 import bcrypt
 from fastapi.security import OAuth2PasswordBearer
+from starlette.routing import compile_path
 
 from database import get_db
 from config import settings
+from models.api_key import ApiKey
 from models.invite import Invite
 from models.refresh_token import RefreshToken
 from models.user import User, ROLE_HIERARCHY
 from schemas import (
-    AccountDelete, UserCreate, UserLogin, UserResponse, UserUpdateRequest,
+    AccountDelete, ApiKeyCreate, ApiKeyCreateResponse, ApiKeyResponse, UserCreate, UserLogin, UserResponse, UserUpdateRequest,
     TokenResponse, TokenRefresh, PasswordChange, LogoutRequest, LogoutResponse,
     MediaTokenResponse, MediaTokenBatchRequest, MediaTokenBatchResponse,
     InviteCreateResponse, InviteResponse, RegistrationModeResponse,
@@ -269,17 +272,166 @@ PASSWORD_RESET_ALLOWED_ROUTES = frozenset({
 })
 
 
+def _credentials_exception() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid authentication credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+
+
+# ---------------------------------------------------------------------------
+# API keys (issue #966)
+#
+# A per-user key for a headless client -- a Music Assistant provider, a script
+# -- sent as `Authorization: Bearer tandem_...`. Both resolvers that read a
+# bearer value, `get_current_user` and `routers.files._resolve_media_user`, hand
+# anything with the prefix to `authenticate_api_key`, so the two cannot drift
+# apart on what a key may do. A key is never accepted in `?token=`: that is for
+# resource-scoped media tokens, and a URL ends up in logs and histories.
+#
+# What a key reaches is an allow-list, and the check fails closed: a route that
+# is not on it -- including every route added after this -- answers 403
+# `api_key_scope`. `require_role` and `rate_limited` derive from
+# `get_current_user`, so they refuse a key before they look at its role or
+# spend from its bucket.
+# ---------------------------------------------------------------------------
+
+API_KEY_PREFIX = "tandem_"
+API_KEY_SCOPE_DENIED = "api_key_scope"
+#: Live (unrevoked) keys one user may hold at a time.
+MAX_API_KEYS_PER_USER = 20
+#: How stale `last_used_at` may get before a request writes it again. An audio
+#: stream is a run of range requests; writing on each would be a write per chunk.
+API_KEY_LAST_USED_INTERVAL = timedelta(minutes=5)
+#: Characters of the key kept for display: the prefix plus five random ones.
+API_KEY_DISPLAY_CHARS = len(API_KEY_PREFIX) + 5
+
+# (method, full route template). Matched against the route FastAPI chose, not a
+# pattern over the raw URL -- see `api_key_may_reach`. HEAD is not GET here.
+API_KEY_ALLOWED_ROUTES = frozenset({
+    ("GET", "/api/auth/me"),
+    ("GET", "/api/library/audiobooks"),
+    ("GET", "/api/library/audiobooks/{book_id}"),
+    ("GET", "/api/library/audiobooks/{book_id}/chapters"),
+    ("GET", "/api/files/audiobook/{audiobook_id}"),
+    ("GET", "/api/files/covers/{filename}"),
+    ("GET", "/api/sync/position/{scope}/{ident}"),
+    ("PUT", "/api/sync/position/{scope}/{ident}"),
+    ("GET", "/api/sync/positions"),
+    ("GET", "/api/sync/audio-to-epub/{pair_id}"),
+})
+
+_API_KEY_ALLOWED_PATTERNS = tuple(
+    (method, template, compile_path(template)[0])
+    for method, template in sorted(API_KEY_ALLOWED_ROUTES)
+)
+
+
+def generate_api_key() -> str:
+    """A new key: the prefix and 256 random bits, url-safe."""
+    return API_KEY_PREFIX + secrets.token_urlsafe(32)
+
+
+def hash_api_key(key: str) -> str:
+    """What the `api_keys` row stores. SHA-256 rather than bcrypt because the
+    key is random, not chosen: there is nothing to guess, and a slow hash would
+    be paid on every audio range request."""
+    return hashlib.sha256(key.encode("utf-8")).hexdigest()
+
+
+def is_api_key(token: Optional[str]) -> bool:
+    return bool(token) and token.startswith(API_KEY_PREFIX)
+
+
+def api_key_may_reach(request: Request) -> bool:
+    """Whether the route this request matched is on the key allow-list.
+
+    Keyed on the route FastAPI matched rather than on a pattern over the URL,
+    so the question is "which handler runs", which is the one that matters.
+    One wrinkle: FastAPI exposes the matched route as
+    `scope["route"]`, but for a router included with a prefix (chapters, under
+    `/api/library`) that route's own template lacks the prefix. So an entry
+    matches when the matched route's template is the tail of the allow-listed
+    one *and* the request path matches the whole allow-listed template. No
+    matched route, no match: fails closed.
+    """
+    route = request.scope.get("route")
+    route_template = getattr(route, "path_format", None)
+    if not route_template:
+        return False
+    path = request.scope.get("path", "")
+    root = request.scope.get("root_path", "")
+    if root and path.startswith(root):
+        path = path[len(root):]
+    method = request.method
+    return any(
+        method == allowed_method
+        and template.endswith(route_template)
+        and regex.match(path) is not None
+        for allowed_method, template, regex in _API_KEY_ALLOWED_PATTERNS
+    )
+
+
+async def authenticate_api_key(request: Request, db: AsyncSession, key: str) -> User:
+    """Resolve an API key to its user, or refuse.
+
+    The order follows the JWT path: a dead credential is 401 before anything
+    else (unknown, revoked, inactive user, or `token_version` moved on since the
+    key was made), then `must_reset_password` is 403 on *every* route -- a key
+    has no business on the reset allow-list -- and then the scope.
+    """
+    row = (await db.execute(
+        select(ApiKey).where(ApiKey.key_hash == hash_api_key(key))
+    )).scalar_one_or_none()
+    if row is None or row.revoked_at is not None:
+        raise _credentials_exception()
+    # Expiry is the same dead credential as revocation: 401, before anything
+    # about the user or the route is disclosed.
+    if row.expires_at is not None and row.expires_at <= utcnow():
+        raise _credentials_exception()
+    user = (await db.execute(
+        select(User).where(User.id == row.user_id)
+    )).scalar_one_or_none()
+    if user is None or not user.is_active or row.token_version != user.token_version:
+        raise _credentials_exception()
+    # The demo account holds no key (#963): its password is published, and it
+    # is refused on the key endpoints, so it could not even revoke one. A key
+    # made before the account was switched to `demo` dies with the switch.
+    if user.is_demo:
+        raise _credentials_exception()
+    if user.must_reset_password:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail="password_reset_required",
+        )
+    if not api_key_may_reach(request):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN, detail=API_KEY_SCOPE_DENIED,
+        )
+
+    # No session: nothing a key does may be mistaken for a device's sign-in.
+    request.state.session_id = None
+    request.state.api_key_id = row.id
+
+    now = utcnow()
+    if row.last_used_at is None or now - row.last_used_at >= API_KEY_LAST_USED_INTERVAL:
+        # Flush only: `get_db` commits with the rest of the request, and a
+        # request that fails takes this with it, which is fine for a hint.
+        row.last_used_at = now
+        await db.flush()
+    return user
+
+
 async def get_current_user(
     request: Request,
     token: str = Depends(oauth2_scheme),
     db: AsyncSession = Depends(get_db, scope="function"),
 ) -> User:
-    """FastAPI dependency: extract and validate the current user from JWT."""
-    credentials_exception = HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Invalid authentication credentials",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
+    """FastAPI dependency: extract and validate the current user from a JWT
+    access token, or from an API key (issue #966)."""
+    if is_api_key(token):
+        return await authenticate_api_key(request, db, token)
+    credentials_exception = _credentials_exception()
     try:
         payload = jwt.decode(
             token, settings.jwt_secret_key, algorithms=[settings.jwt_algorithm]
@@ -904,6 +1056,152 @@ async def get_media_tokens_batch(
         tokens=tokens,
         expires_in=settings.jwt_media_token_expire_minutes * 60,
     )
+
+
+# ---------------------------------------------------------------------------
+# API key management (issue #966) -- "Connected apps" on the Account page.
+#
+# Session-only by construction: none of these is on the key allow-list, so a key
+# cannot make, list or revoke keys. `refuse_demo` because a key on the shared
+# demo account would outlive every visitor who did not make it.
+# ---------------------------------------------------------------------------
+
+
+@router.post(
+    "/api-keys",
+    status_code=status.HTTP_201_CREATED,
+    response_model=ApiKeyCreateResponse,
+)
+async def create_api_key(
+    body: ApiKeyCreate,
+    request: Request,
+    response: Response,
+    current_user: User = Depends(refuse_demo),
+    db: AsyncSession = Depends(get_db, scope="function"),
+):
+    """Make a key and return it -- the only time it exists outside the client
+    it is pasted into. The server keeps its SHA-256 and nothing else.
+
+    The password is re-checked. A key is not tied to a session, so a per-device
+    sign-out does not end it: without the check, anyone holding a stolen 24 h
+    access token could turn it into a credential that never expires. Same
+    per-user bucket as change-password and account deletion (#264), checked
+    before the password so a locked bucket is never an oracle.
+    """
+    user_key = str(current_user.id)
+    retry_after = failed_password_changes.retry_after(user_key)
+    if retry_after is not None:
+        await log_audit(
+            db, "api_key_create_locked", user_id=current_user.id,
+            details="API key creation temporarily locked after repeated failures",
+            ip_address=get_client_ip(request),
+        )
+        # Commit explicitly: the raise unwinds through get_db, which rolls the
+        # session back, and the audit row would silently never persist (#156).
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed attempts. Try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
+    if not verify_password(body.password, current_user.hashed_password):
+        failed_password_changes.record_failure(user_key)
+        await log_audit(
+            db, "api_key_create_failed", user_id=current_user.id,
+            details="Failed API key creation: password incorrect",
+            ip_address=get_client_ip(request),
+        )
+        # Same reason as above: persist the audit row before the raise.
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Password is incorrect",
+        )
+    failed_password_changes.clear(user_key)
+
+    # The body carries a credential: no cache, shared or private, may keep it.
+    response.headers["Cache-Control"] = "no-store"
+    live = (await db.execute(
+        select(func.count()).select_from(ApiKey).where(
+            ApiKey.user_id == current_user.id, ApiKey.revoked_at.is_(None),
+        )
+    )).scalar_one()
+    if live >= MAX_API_KEYS_PER_USER:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=(
+                f"You already have {MAX_API_KEYS_PER_USER} API keys. Revoke one "
+                "you no longer use before making another."
+            ),
+        )
+    key = generate_api_key()
+    now = utcnow()
+    row = ApiKey(
+        user_id=current_user.id,
+        name=body.name,
+        key_prefix=key[:API_KEY_DISPLAY_CHARS],
+        key_hash=hash_api_key(key),
+        token_version=current_user.token_version,
+        created_at=now,
+        expires_at=(
+            now + timedelta(days=body.expires_in_days)
+            if body.expires_in_days is not None else None
+        ),
+    )
+    db.add(row)
+    await db.flush()
+    # Named by id. The key, its hash and its prefix are never written here.
+    await log_audit(
+        db, "api_key_created", user_id=current_user.id,
+        details=f"API key {row.id} created",
+        ip_address=get_client_ip(request),
+    )
+    return ApiKeyCreateResponse(
+        key=key, **ApiKeyResponse.model_validate(row, from_attributes=True).model_dump()
+    )
+
+
+@router.get("/api-keys", response_model=List[ApiKeyResponse])
+async def list_api_keys(
+    current_user: User = Depends(refuse_demo),
+    db: AsyncSession = Depends(get_db, scope="function"),
+):
+    """The caller's live keys, newest first, without the keys."""
+    rows = (await db.execute(
+        select(ApiKey)
+        .where(ApiKey.user_id == current_user.id, ApiKey.revoked_at.is_(None))
+        .order_by(ApiKey.created_at.desc(), ApiKey.id.desc())
+    )).scalars().all()
+    return [ApiKeyResponse.model_validate(r, from_attributes=True) for r in rows]
+
+
+@router.delete("/api-keys/{key_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def revoke_api_key(
+    key_id: int,
+    request: Request,
+    current_user: User = Depends(refuse_demo),
+    db: AsyncSession = Depends(get_db, scope="function"),
+):
+    """Revoke one of the caller's keys. Flagged rather than deleted, so the
+    audit trail's "API key 7" still names a row. Another user's key, an
+    unknown id and an already revoked key are all 404: nothing to revoke."""
+    row = (await db.execute(
+        select(ApiKey).where(
+            ApiKey.id == key_id,
+            ApiKey.user_id == current_user.id,
+            ApiKey.revoked_at.is_(None),
+        )
+    )).scalar_one_or_none()
+    if row is None:
+        raise HTTPException(status_code=404, detail="API key not found")
+    row.revoked_at = utcnow()
+    await db.flush()
+    await log_audit(
+        db, "api_key_revoked", user_id=current_user.id,
+        details=f"API key {row.id} revoked",
+        ip_address=get_client_ip(request),
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.get("/me", response_model=UserResponse)

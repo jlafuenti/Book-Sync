@@ -233,6 +233,16 @@ because the phone is usually the device holding unsynced reading positions
 password change, admin reset, and the explicit `POST /api/auth/logout-all`.
 Do not reintroduce that bump into `logout`.
 
+**API keys** (issue #966, Account → Connected apps) let a headless client such
+as Music Assistant send `Authorization: Bearer tandem_...`. Both auth resolvers
+(`get_current_user` and `files._resolve_media_user`) hand a `tandem_` value to
+one helper, `auth.authenticate_api_key`. A key reaches only
+`API_KEY_ALLOWED_ROUTES`, matched on the route FastAPI chose, and the check is
+fail-closed: any other route, including one you add, is 403 `api_key_scope`
+(pinned by `server/tests/test_api_key_scope_sweep.py`). Keys honour
+`token_version` and `must_reset_password` exactly as sessions do. Add a route
+to the allow-list only deliberately, never to make a test pass.
+
 Two rules that keep the deploy safe, both pinned by tests in
 `server/tests/test_auth.py`:
 

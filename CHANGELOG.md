@@ -27,6 +27,14 @@ operator must do by hand rather than read about afterwards.
   theme unchanged. The web and Android Account screens hide those controls for it and say why.
   Admins assign the role from User Management; registration and invites cannot. A demo account is
   never given a forced password reset, so an admin reset is how its password is put back.
+- Per-user API keys for headless clients such as Music Assistant (#966). Make one on the web under
+  Account → Connected apps, confirming your password and choosing when it expires (30, 90, 180 or
+  365 days, or never); it is shown once and sent as `Authorization: Bearer tandem_...`. A key
+  reaches only the audiobook list and detail, chapters, audio and cover streaming, and its user's
+  positions; every other route answers 403 `api_key_scope`. Revoking a key, a password change, an
+  admin reset or signing out everywhere ends it. Managed through `POST`/`GET`/`DELETE
+  /api/auth/api-keys`; not offered to the demo account, and a key stops working if its account is
+  switched to the demo role.
 
 ### Changed
 
@@ -142,6 +150,7 @@ operator must do by hand rather than read about afterwards.
   migration: `role` is already a free-text column. Android builds older than this release do not
   know the role and treat it as unknown, which hides the editor controls a `user` would not see
   anyway; they still show the account controls, which the server now refuses.
+- Migration 0036 adds `api_keys`; it runs on start.
 - Migration 0035 adds `next_up_dismissals`; it runs on start.
 - Migration `0034_series_entries` runs when the server starts: it moves each book's series into
   the new `ebook_series` and `audiobook_series` tables and turns the old "cleared" marker into a
