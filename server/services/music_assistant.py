@@ -354,6 +354,7 @@ def parse_queue(raw: Any) -> Optional[dict]:
     media = media if isinstance(media, dict) else {}
     uri = media.get("uri") or item.get("uri")
     return {
+        "current_refs": _provider_refs(item, media),
         "queue_id": raw.get("queue_id") if isinstance(raw.get("queue_id"), str) else None,
         "state": _enum_str(raw.get("state")) or "idle",
         "elapsed_s": _number(raw.get("elapsed_time")),
@@ -362,6 +363,36 @@ def parse_queue(raw: Any) -> Optional[dict]:
         "current_name": item.get("name") or media.get("name") or None,
         "current_duration_s": _number(item.get("duration")),
     }
+
+
+def _provider_refs(item: dict, media: dict) -> list[tuple[str, str]]:
+    """`(provider instance_id, provider item id)` pairs for a queue item.
+
+    The item's own `uri` is not enough. The Tandem provider syncs its books
+    into MA's library, and MA hands a library item back for a provider URI, so
+    a book started as `<instance>://audiobook/7` is reported with the uri
+    `library://audiobook/<MA's own row id>`. Where it really came from is in
+    the item's `provider_mappings` and, once the stream is open, in
+    `streamdetails`. Only audiobooks are reported.
+    """
+    refs: list[tuple[str, str]] = []
+    media_type = _enum_str(media.get("media_type")) or _enum_str(item.get("media_type"))
+    if media_type not in (None, "audiobook"):
+        return refs
+    mappings = media.get("provider_mappings")
+    for m in mappings if isinstance(mappings, list) else []:
+        if isinstance(m, dict):
+            refs.append((m.get("provider_instance"), m.get("item_id")))
+    details = item.get("streamdetails")
+    if isinstance(details, dict):
+        details_type = _enum_str(details.get("media_type"))
+        if details_type in (None, "audiobook"):
+            refs.append((details.get("provider"), details.get("item_id")))
+    return [
+        (inst, str(item_id)) for inst, item_id in refs
+        if isinstance(inst, str) and inst and isinstance(item_id, (str, int))
+        and not isinstance(item_id, bool)
+    ]
 
 
 def tandem_audiobook_id(queue: Optional[dict], instance_id: Optional[str]) -> Optional[int]:
@@ -373,13 +404,16 @@ def tandem_audiobook_id(queue: Optional[dict], instance_id: Optional[str]) -> Op
     if not queue or not instance_id:
         return None
     uri = queue.get("current_uri")
-    if not isinstance(uri, str) or "://" not in uri:
-        return None
-    scheme, _, path = uri.partition("://")
-    kind, _, item_id = path.partition("/")
-    if scheme != instance_id or kind != "audiobook" or not item_id.isdigit():
-        return None
-    return int(item_id)
+    if isinstance(uri, str) and "://" in uri:
+        scheme, _, path = uri.partition("://")
+        kind, _, item_id = path.partition("/")
+        if scheme == instance_id and kind == "audiobook" and item_id.isdigit():
+            return int(item_id)
+    # A book in MA's library is reported as `library://...`: see _provider_refs.
+    for inst, item_id in queue.get("current_refs") or []:
+        if inst == instance_id and item_id.isdigit():
+            return int(item_id)
+    return None
 
 
 _POSTFIX = re.compile(r"\[([^\]]+)\]\s*$")

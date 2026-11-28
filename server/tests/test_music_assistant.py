@@ -95,6 +95,7 @@ def test_parse_queue():
         "queue_id": "kitchen", "state": "playing", "elapsed_s": 125.5,
         "elapsed_updated_at": 1_700_000_000.0, "current_uri": "tandem--abc://audiobook/7",
         "current_name": "Bartleby", "current_duration_s": 3600.0,
+        "current_refs": [],
     }
 
 
@@ -124,6 +125,57 @@ def test_tandem_audiobook_id_only_for_the_named_instance():
 ])
 def test_tandem_audiobook_id_rejects_anything_else(uri):
     q = ma.parse_queue(_queue(uri))
+    assert ma.tandem_audiobook_id(q, "tandem--abc") is None
+
+
+def _library_queue(*, mappings=None, streamdetails=None, media_type="audiobook"):
+    """A queue whose item MA reports from its own library, as it does for a
+    book the Tandem provider has synced."""
+    item = {
+        "name": "Bartleby", "duration": 3600,
+        "media_item": {
+            "uri": "library://audiobook/41", "media_type": media_type,
+            "provider_mappings": mappings or [],
+        },
+    }
+    if streamdetails is not None:
+        item["streamdetails"] = streamdetails
+    return {"queue_id": "kitchen", "state": "playing", "current_item": item}
+
+
+def test_tandem_audiobook_id_from_a_library_item_mapping():
+    q = ma.parse_queue(_library_queue(mappings=[
+        {"provider_instance": "tandem--other", "provider_domain": "tandem", "item_id": "9"},
+        {"provider_instance": "tandem--abc", "provider_domain": "tandem", "item_id": "7"},
+    ]))
+    assert q["current_uri"] == "library://audiobook/41"
+    assert ma.tandem_audiobook_id(q, "tandem--abc") == 7
+    assert ma.tandem_audiobook_id(q, "tandem--other") == 9
+    assert ma.tandem_audiobook_id(q, "tandem--nobody") is None
+
+
+def test_tandem_audiobook_id_from_streamdetails():
+    q = ma.parse_queue(_library_queue(streamdetails={
+        "provider": "tandem--abc", "item_id": "7", "media_type": "audiobook",
+    }))
+    assert ma.tandem_audiobook_id(q, "tandem--abc") == 7
+
+
+def test_library_item_that_is_not_an_audiobook_is_never_ours():
+    q = ma.parse_queue(_library_queue(
+        media_type="track",
+        mappings=[{"provider_instance": "tandem--abc", "item_id": "7"}],
+    ))
+    assert ma.tandem_audiobook_id(q, "tandem--abc") is None
+
+
+def test_library_item_refs_are_read_defensively():
+    q = ma.parse_queue(_library_queue(
+        mappings=["junk", {"provider_instance": None, "item_id": "7"},
+                  {"provider_instance": "tandem--abc", "item_id": True},
+                  {"provider_instance": "tandem--abc", "item_id": "x"}],
+        streamdetails="junk",
+    ))
     assert ma.tandem_audiobook_id(q, "tandem--abc") is None
 
 
