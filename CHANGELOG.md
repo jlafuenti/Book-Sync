@@ -33,7 +33,8 @@ operator must do by hand rather than read about afterwards.
   reaches only the audiobook list and detail, chapters, audio and cover streaming, and its user's
   positions; every other route answers 403 `api_key_scope`. Revoking a key, a password change, an
   admin reset or signing out everywhere ends it. Managed through `POST`/`GET`/`DELETE
-  /api/auth/api-keys`; not offered to the demo account.
+  /api/auth/api-keys`; not offered to the demo account, and a key stops working if its account is
+  switched to the demo role.
 
 ### Changed
 

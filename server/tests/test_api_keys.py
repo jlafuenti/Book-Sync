@@ -759,3 +759,19 @@ async def test_an_expired_key_is_401_everywhere_but_stays_listed(c, make_user, a
     # Still in the list, so its owner can see why the app stopped and revoke it.
     listed = (await c.get("/api/auth/api-keys", headers=auth_header(user))).json()
     assert [k["id"] for k in listed] == [made["id"]]
+
+
+async def test_a_key_dies_when_its_account_becomes_the_demo_account(c, make_user, auth_header, db, tmp_path):
+    """The demo account may hold no key (#963). One made while the account was
+    an ordinary user must not survive the switch -- its owner could not even
+    revoke it, because the demo account is refused on the key endpoints."""
+    user = await make_user(username="soon_demo")
+    made = await _create(c, user, auth_header)
+    book = await _audiobook(db, tmp_path / "book.m4b")
+    assert (await c.get("/api/auth/me", headers=_key(made["key"]))).status_code == 200
+
+    await _set_user(user.id, role="demo")
+
+    for path in ("/api/auth/me", "/api/library/audiobooks", f"/api/files/audiobook/{book.id}"):
+        r = await c.get(path, headers=_key(made["key"]))
+        assert r.status_code == 401, path

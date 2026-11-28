@@ -395,6 +395,11 @@ async def authenticate_api_key(request: Request, db: AsyncSession, key: str) -> 
     )).scalar_one_or_none()
     if user is None or not user.is_active or row.token_version != user.token_version:
         raise _credentials_exception()
+    # The demo account holds no key (#963): its password is published, and it
+    # is refused on the key endpoints, so it could not even revoke one. A key
+    # made before the account was switched to `demo` dies with the switch.
+    if user.is_demo:
+        raise _credentials_exception()
     if user.must_reset_password:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN, detail="password_reset_required",
