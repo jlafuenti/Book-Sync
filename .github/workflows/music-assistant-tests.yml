@@ -1,0 +1,48 @@
+name: Music Assistant provider tests
+
+# The provider in integrations/music-assistant is a separate deliverable that only
+# talks to Tandem over its public API, so it is tested on its own and only when it
+# (or this file) changes.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "integrations/music-assistant/**"
+      - ".github/workflows/music-assistant-tests.yml"
+  pull_request:
+    paths:
+      - "integrations/music-assistant/**"
+      - ".github/workflows/music-assistant-tests.yml"
+
+# The GITHUB_TOKEN this workflow gets: read the code, nothing else (issue #189).
+permissions:
+  contents: read
+
+jobs:
+  music-assistant-tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: integrations/music-assistant
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Python 3.14
+        # Music Assistant itself requires 3.14, so the provider is tested on it.
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+          cache: pip
+          cache-dependency-path: integrations/music-assistant/requirements-dev.txt
+
+      - name: Install test dependencies
+        # aiohttp and music-assistant-models at Music Assistant's stable pins, plus
+        # pytest. Music Assistant is not on PyPI; tests/ma_stub stands in for it.
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Run tests
+        run: python -m pytest -v
