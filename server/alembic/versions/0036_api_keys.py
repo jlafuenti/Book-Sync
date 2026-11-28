@@ -37,6 +37,7 @@ def upgrade() -> None:
         sa.Column("created_at", sa.DateTime(), nullable=False),
         sa.Column("last_used_at", sa.DateTime(), nullable=True),
         sa.Column("revoked_at", sa.DateTime(), nullable=True),
+        sa.Column("expires_at", sa.DateTime(), nullable=True),
         # CASCADE, like `refresh_tokens`: a key must never outlive the account
         # it authenticates, nor be the reason an account cannot be deleted.
         sa.ForeignKeyConstraint(["user_id"], ["users.id"], ondelete="CASCADE"),

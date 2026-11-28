@@ -118,6 +118,45 @@ describe('ConnectedApps — create', () => {
         expect(create).toBeEnabled()
     })
 
+    it('offers 30, 90, 180 and 365 days or never, and starts on 90 days', async () => {
+        await renderLoaded([])
+        openForm()
+        const select = screen.getByLabelText(/expires/i)
+        expect(within(select).getAllByRole('option').map(o => o.textContent)).toEqual(
+            ['30 days', '90 days', '180 days', '365 days', 'Never'])
+        expect(select).toHaveValue('90')
+    })
+
+    it('sends null for a key that never expires', async () => {
+        await renderLoaded([])
+        createApiKeyMock.mockResolvedValue({ ...KEY_B, key: PLAINTEXT })
+        openForm()
+        fireEvent.change(screen.getByLabelText(/app name/i), { target: { value: 'x' } })
+        fireEvent.change(screen.getByLabelText(/your password/i), { target: { value: 'pw' } })
+        fireEvent.change(screen.getByLabelText(/expires/i), { target: { value: 'never' } })
+        fireEvent.click(screen.getByRole('button', { name: /create key/i }))
+        await waitFor(() => expect(createApiKeyMock).toHaveBeenCalledWith('x', 'pw', null))
+    })
+
+    it('says when each key expires, and marks one that already has', async () => {
+        vi.useFakeTimers({ toFake: ['Date'] })
+        vi.setSystemTime(new Date('2026-11-10T00:00:00Z'))
+        try {
+            await renderLoaded([
+                { ...KEY_A, expires_at: null },
+                { ...KEY_B, expires_at: '2026-12-01T10:00:00' },
+                { ...KEY_B, id: 3, name: 'Old', expires_at: '2026-11-05T10:00:00' },
+            ])
+            const rows = screen.getAllByTestId('api-key-row')
+            expect(rows[0]).toHaveTextContent(/no expiry/i)
+            expect(rows[1]).toHaveTextContent(/expires /i)
+            expect(rows[1]).not.toHaveTextContent(/expired/i)
+            expect(rows[2]).toHaveTextContent(/expired/i)
+        } finally {
+            vi.useRealTimers()
+        }
+    })
+
     it('forgets the typed password once the key is made or the form is cancelled', async () => {
         await renderLoaded([])
         openForm()
@@ -138,7 +177,7 @@ describe('ConnectedApps — create', () => {
         fireEvent.click(screen.getByRole('button', { name: /create key/i }))
 
         expect(await screen.findByTestId('new-api-key')).toHaveTextContent(PLAINTEXT)
-        expect(createApiKeyMock).toHaveBeenCalledWith('Living room', 'pw')
+        expect(createApiKeyMock).toHaveBeenCalledWith('Living room', 'pw', 90)
         expect(screen.getByText(/won.t be shown again/i)).toBeInTheDocument()
         await waitFor(() => expect(screen.getAllByTestId('api-key-row')).toHaveLength(1))
         // The list row carries the prefix, never the key.

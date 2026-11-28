@@ -138,8 +138,10 @@ is in [position-sync-contract.md](position-sync-contract.md), "Headless clients"
 
 **Managing keys** — session only, and refused for the `demo` account (`403 demo_account_locked`):
 
-- `POST /api/auth/api-keys` `{"name": "Music Assistant", "password": "<your account password>"}` → `201` with `id`, `name`, `key_prefix`,
-  `created_at`, `last_used_at` and `key`. The name is trimmed and must be 1–100 characters. A user
+- `POST /api/auth/api-keys` `{"name": "Music Assistant", "password": "<your account password>", "expires_in_days": 90}` → `201` with `id`, `name`, `key_prefix`,
+  `created_at`, `last_used_at`, `expires_at` and `key`. `expires_in_days` is 30, 90, 180 or 365;
+  omitted or `null`, the key never expires. An expired key answers `401` and stays in the list
+  until it is revoked. The name is trimmed and must be 1–100 characters. A user
   may hold 20 live keys; the 21st is `409`.
   The password is re-checked because a key outlives the session that made it; a wrong one is `403`,
   and repeated failures answer `429` from the same per-user bucket as a password change. The

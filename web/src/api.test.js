@@ -1857,12 +1857,12 @@ describe('API key endpoints (issue #966)', () => {
         vi.stubGlobal('fetch', fetchMock)
         const { createApiKey } = await import('./api')
 
-        const made = await createApiKey('Speaker', 'pw')
+        const made = await createApiKey('Speaker', 'pw', 30)
 
         expect(made.key).toBe('tandem_example-key')
         expect(String(fetchMock.mock.calls[0][0])).toMatch(/\/auth\/api-keys$/)
         expect(fetchMock.mock.calls[0][1].method).toBe('POST')
-        expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ name: 'Speaker', password: 'pw' })
+        expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toEqual({ name: 'Speaker', password: 'pw', expires_in_days: 30 })
     })
 
     it('createApiKey surfaces the server detail on a refusal', async () => {

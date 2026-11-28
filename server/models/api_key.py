@@ -62,6 +62,11 @@ class ApiKey(Base):
     # names a row.
     revoked_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
+    # Chosen when the key is made (issue #966): NULL never expires. A key past
+    # this is refused like a revoked one, but stays listed so its owner can see
+    # why an app stopped working.
+    expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
+
     def __repr__(self) -> str:
         return (
             f"<ApiKey(id={self.id}, user={self.user_id}, name={self.name!r}, "

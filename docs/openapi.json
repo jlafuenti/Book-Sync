@@ -107,6 +107,23 @@
       "ApiKeyCreate": {
         "description": "Body for `POST /api/auth/api-keys` (issue #966).",
         "properties": {
+          "expires_in_days": {
+            "anyOf": [
+              {
+                "enum": [
+                  30,
+                  90,
+                  180,
+                  365
+                ],
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires In Days"
+          },
           "name": {
             "maxLength": 100,
             "minLength": 1,
@@ -132,6 +149,18 @@
             "format": "date-time",
             "title": "Created At",
             "type": "string"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
           },
           "id": {
             "title": "Id",
@@ -179,6 +208,18 @@
             "format": "date-time",
             "title": "Created At",
             "type": "string"
+          },
+          "expires_at": {
+            "anyOf": [
+              {
+                "format": "date-time",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expires At"
           },
           "id": {
             "title": "Id",

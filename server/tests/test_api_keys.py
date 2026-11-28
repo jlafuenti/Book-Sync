@@ -123,7 +123,7 @@ async def test_create_returns_the_key_once_and_stores_only_its_hash(c, make_user
 
     body = await _create(c, user, auth_header, name="Kitchen speaker")
 
-    assert set(body) == {"id", "name", "key_prefix", "created_at", "last_used_at", "key"}
+    assert set(body) == {"id", "name", "key_prefix", "created_at", "last_used_at", "expires_at", "key"}
     key = body["key"]
     assert key.startswith("tandem_")
     assert len(key) >= len("tandem_") + 40
@@ -158,7 +158,7 @@ async def test_list_never_shows_the_key_or_its_hash_and_is_newest_first(c, make_
     listed = r.json()
     assert [k["id"] for k in listed] == [second["id"], first["id"]]
     for k in listed:
-        assert set(k) == {"id", "name", "key_prefix", "created_at", "last_used_at"}
+        assert set(k) == {"id", "name", "key_prefix", "created_at", "last_used_at", "expires_at"}
     assert first["key"] not in r.text and second["key"] not in r.text
     row_hash = (await _rows(user.id))[0].key_hash
     assert row_hash not in r.text
@@ -688,3 +688,67 @@ async def test_the_create_response_is_not_cacheable(c, make_user, auth_header):
                      json={"name": "MA", "password": PASSWORD})
     assert r.status_code == 201
     assert r.headers["cache-control"] == "no-store"
+
+
+# -- Expiry ------------------------------------------------------------------
+
+@pytest.mark.parametrize("days", [30, 90, 180, 365])
+async def test_a_key_can_be_given_an_expiry(c, make_user, auth_header, days):
+    from datetime import timedelta
+    from utils import utcnow
+
+    user = await make_user()
+    before = utcnow()
+    r = await c.post("/api/auth/api-keys", headers=auth_header(user),
+                     json={"name": "MA", "password": PASSWORD, "expires_in_days": days})
+    assert r.status_code == 201, r.text
+    row = (await _rows(user.id))[0]
+    assert before + timedelta(days=days) <= row.expires_at <= utcnow() + timedelta(days=days)
+    assert r.json()["expires_at"] is not None
+    listed = (await c.get("/api/auth/api-keys", headers=auth_header(user))).json()
+    assert listed[0]["expires_at"] == r.json()["expires_at"]
+
+
+@pytest.mark.parametrize("body", [{}, {"expires_in_days": None}])
+async def test_a_key_with_no_expiry_never_expires(c, make_user, auth_header, body):
+    user = await make_user()
+    r = await c.post("/api/auth/api-keys", headers=auth_header(user),
+                     json={"name": "MA", "password": PASSWORD, **body})
+    assert r.status_code == 201, r.text
+    assert r.json()["expires_at"] is None
+    assert (await _rows(user.id))[0].expires_at is None
+
+
+@pytest.mark.parametrize("days", [0, -1, 1, 45, 366, 100000, "soon"])
+async def test_only_the_offered_lifetimes_are_accepted(c, make_user, auth_header, days):
+    user = await make_user()
+    r = await c.post("/api/auth/api-keys", headers=auth_header(user),
+                     json={"name": "MA", "password": PASSWORD, "expires_in_days": days})
+    assert r.status_code == 422
+    assert await _rows(user.id) == []
+
+
+async def test_an_expired_key_is_401_everywhere_but_stays_listed(c, make_user, auth_header, db, tmp_path):
+    from datetime import timedelta
+    from sqlalchemy import update
+    from database import async_session
+    from models.api_key import ApiKey
+    from utils import utcnow
+
+    user = await make_user()
+    made = (await c.post("/api/auth/api-keys", headers=auth_header(user),
+                         json={"name": "MA", "password": PASSWORD, "expires_in_days": 30})).json()
+    book = await _audiobook(db, tmp_path / "book.m4b")
+    assert (await c.get("/api/auth/me", headers=_key(made["key"]))).status_code == 200
+
+    async with async_session() as s:
+        await s.execute(update(ApiKey).where(ApiKey.id == made["id"])
+                        .values(expires_at=utcnow() - timedelta(seconds=1)))
+        await s.commit()
+
+    for path in ("/api/auth/me", f"/api/files/audiobook/{book.id}"):
+        r = await c.get(path, headers=_key(made["key"]))
+        assert r.status_code == 401, path
+    # Still in the list, so its owner can see why the app stopped and revoke it.
+    listed = (await c.get("/api/auth/api-keys", headers=auth_header(user))).json()
+    assert [k["id"] for k in listed] == [made["id"]]

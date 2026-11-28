@@ -4,7 +4,7 @@ Pydantic schemas for API request/response validation.
 
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Generic, Optional, List, TypeVar
+from typing import Any, Generic, Literal, Optional, List, TypeVar
 from pydantic import BaseModel, EmailStr, Field, field_validator
 from models.book import PairStatus
 from models.bookmark import BookmarkSource
@@ -140,6 +140,9 @@ class ApiKeyCreate(BaseModel):
     #: on a borrowed device must not be enough to mint one. Unbounded like the
     #: other password fields, so no valid password is refused for its length.
     password: str
+    #: How long the key lives. Only the lifetimes the web offers; omitted or
+    #: null means it never expires.
+    expires_in_days: Optional[Literal[30, 90, 180, 365]] = None
 
     @field_validator("name", mode="before")
     @classmethod
@@ -156,6 +159,8 @@ class ApiKeyResponse(BaseModel):
     key_prefix: str
     created_at: datetime
     last_used_at: Optional[datetime] = None
+    #: Null never expires. A key past this is still listed, and refused.
+    expires_at: Optional[datetime] = None
 
 
 class ApiKeyCreateResponse(ApiKeyResponse):

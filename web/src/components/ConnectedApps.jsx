@@ -1,9 +1,27 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { createApiKey, getApiKeys, revokeApiKey } from '../api'
-import { formatDate, formatDateTime } from '../lib/datetime'
+import { formatDate, formatDateTime, parseServerDate } from '../lib/datetime'
 import { isDemoUser } from '../roles'
 
 const NAME_MAX_LENGTH = 100
+
+// The lifetimes the server accepts (`ApiKeyCreate.expires_in_days`); 'never'
+// is sent as null.
+const EXPIRY_CHOICES = [
+    { value: '30', label: '30 days' },
+    { value: '90', label: '90 days' },
+    { value: '180', label: '180 days' },
+    { value: '365', label: '365 days' },
+    { value: 'never', label: 'Never' },
+]
+const DEFAULT_EXPIRY = '90'
+
+function expiryLabel(expiresAt) {
+    if (!expiresAt) return 'No expiry'
+    const when = parseServerDate(expiresAt)
+    if (when && when.getTime() <= Date.now()) return `Expired ${formatDate(expiresAt)}`
+    return `Expires ${formatDate(expiresAt)}`
+}
 
 export const REVOKE_CONFIRM = (name) =>
     `Revoke "${name}"?\n\n` +
@@ -33,6 +51,7 @@ export default function ConnectedApps({ user }) {
     const [name, setName] = useState('')
     // Held only while the form is open; cleared on create and on cancel.
     const [password, setPassword] = useState('')
+    const [expiry, setExpiry] = useState(DEFAULT_EXPIRY)
     const [busy, setBusy] = useState(false)
     const [issued, setIssued] = useState(null)
     const [copyState, setCopyState] = useState('idle')
@@ -61,12 +80,14 @@ export default function ConnectedApps({ user }) {
         setBusy(true)
         setError('')
         try {
-            const made = await createApiKey(trimmed, password)
+            const made = await createApiKey(
+                trimmed, password, expiry === 'never' ? null : Number(expiry))
             setIssued(made)
             setCopyState('idle')
             setCreating(false)
             setName('')
             setPassword('')
+            setExpiry(DEFAULT_EXPIRY)
             await load()
         } catch (err) {
             setError(err.message)
@@ -169,6 +190,7 @@ export default function ConnectedApps({ user }) {
                                         {' · '}Created {formatDate(key.created_at)}
                                         {' · '}Last used{' '}
                                         {key.last_used_at ? formatDateTime(key.last_used_at) : 'Never'}
+                                        {' · '}{expiryLabel(key.expires_at)}
                                     </div>
                                 </div>
                                 <button
@@ -210,6 +232,24 @@ export default function ConnectedApps({ user }) {
                             />
                         </div>
                         <div className="form-group">
+                            <label htmlFor="api-key-expiry">Expires after</label>
+                            <select
+                                id="api-key-expiry"
+                                className="form-input"
+                                value={expiry}
+                                onChange={e => setExpiry(e.target.value)}
+                            >
+                                {EXPIRY_CHOICES.map(choice => (
+                                    <option key={choice.value} value={choice.value}>
+                                        {choice.label}
+                                    </option>
+                                ))}
+                            </select>
+                            <div style={{ color: 'var(--text-muted)', fontSize: '0.8rem', marginTop: 4 }}>
+                                When a key expires the app stops working until you give it a new one.
+                            </div>
+                        </div>
+                        <div className="form-group">
                             <label htmlFor="api-key-password">Your password</label>
                             <input
                                 id="api-key-password"
@@ -232,7 +272,7 @@ export default function ConnectedApps({ user }) {
                                 type="button"
                                 className="btn btn-secondary"
                                 disabled={busy}
-                                onClick={() => { setCreating(false); setName(''); setPassword('') }}
+                                onClick={() => { setCreating(false); setName(''); setPassword(''); setExpiry(DEFAULT_EXPIRY) }}
                             >
                                 Cancel
                             </button>

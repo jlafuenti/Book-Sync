@@ -386,6 +386,10 @@ async def authenticate_api_key(request: Request, db: AsyncSession, key: str) -> 
     )).scalar_one_or_none()
     if row is None or row.revoked_at is not None:
         raise _credentials_exception()
+    # Expiry is the same dead credential as revocation: 401, before anything
+    # about the user or the route is disclosed.
+    if row.expires_at is not None and row.expires_at <= utcnow():
+        raise _credentials_exception()
     user = (await db.execute(
         select(User).where(User.id == row.user_id)
     )).scalar_one_or_none()
@@ -1126,13 +1130,18 @@ async def create_api_key(
             ),
         )
     key = generate_api_key()
+    now = utcnow()
     row = ApiKey(
         user_id=current_user.id,
         name=body.name,
         key_prefix=key[:API_KEY_DISPLAY_CHARS],
         key_hash=hash_api_key(key),
         token_version=current_user.token_version,
-        created_at=utcnow(),
+        created_at=now,
+        expires_at=(
+            now + timedelta(days=body.expires_in_days)
+            if body.expires_in_days is not None else None
+        ),
     )
     db.add(row)
     await db.flush()

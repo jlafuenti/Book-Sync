@@ -16,7 +16,7 @@ _MIGRATION = os.path.join(
 
 _COLUMNS = {
     "id", "user_id", "name", "key_prefix", "key_hash", "token_version",
-    "created_at", "last_used_at", "revoked_at",
+    "created_at", "last_used_at", "revoked_at", "expires_at",
 }
 
 
@@ -63,7 +63,7 @@ def test_model_matches_migration():
     cols = {c.name: c for c in ApiKey.__table__.columns}
     assert set(cols) == _COLUMNS
     nullable = {n for n, c in cols.items() if c.nullable}
-    assert nullable == {"last_used_at", "revoked_at"}
+    assert nullable == {"last_used_at", "revoked_at", "expires_at"}
     assert cols["key_hash"].unique and cols["key_hash"].index
     assert cols["key_hash"].type.length == 64
     assert cols["key_prefix"].type.length == 16
