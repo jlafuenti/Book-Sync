@@ -245,8 +245,14 @@ authenticates with an API key (docs/api.md, "API keys") and follows the same
 contract, narrowed to audio:
 
 - **Writes go to `PUT /api/sync/position/audiobook/{id}`.** For a paired
-  audiobook the server folds the write onto the pair's record (issue #720), so
-  the client needs to know nothing about pairs.
+  audiobook the server folds the write onto the pair's record (issue #720), and
+  the response's `scope` and `book_pair_id` say so.
+- **Reads do not fold.** For a paired audiobook, `GET
+  /api/sync/position/audiobook/{id}` answers for the book's own standalone
+  record, usually `204`. Read the resume point from `GET
+  /api/sync/position/pair/{pair_id}` instead: `pair_id` is on `GET
+  /api/library/audiobooks/{id}`, and on every write's response. An unpaired
+  audiobook (`pair_id` null) is read at its own scope.
 - **Claim `source: "audiobook"` only on a user-initiated play.** Heartbeats,
   pause, stop, seek and transfer writes omit `source` and move only the
   position. This is narrower than the native players' rule above on purpose: a

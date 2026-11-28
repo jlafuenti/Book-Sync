@@ -626,6 +626,13 @@ async def test_music_assistant_writes_end_to_end(c, make_user, auth_header, db):
     assert stale.status_code == 409, stale.text
     assert stale.json()["audio_position_ms"] == 61_000
 
+    # Only writes fold onto the pair. A read at the audiobook's own scope
+    # answers for the standalone record, which a paired book does not have, so
+    # the client resumes from the pair scope: the audiobook detail names it,
+    # and so does every write's response.
+    assert (await c.get(url, headers=h)).status_code == 204
+    detail = await c.get(f"/api/library/audiobooks/{pair.audiobook_id}", headers=h)
+    assert detail.json()["pair_id"] == pair.id
     read = await c.get(f"/api/sync/position/pair/{pair.id}", headers=h)
     assert read.json()["audio_position_ms"] == 61_000
     async with async_session() as s:
