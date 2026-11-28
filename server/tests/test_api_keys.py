@@ -77,12 +77,17 @@ def _reset_password_failure_tracker():
     failed_password_changes.reset()
 
 
+# What `make_user` gives every account unless told otherwise.
+PASSWORD = "password123"
+
+
 def _key(key: str) -> dict:
     return {"Authorization": f"Bearer {key}"}
 
 
-async def _create(c, user, auth_header, name="Music Assistant"):
-    r = await c.post("/api/auth/api-keys", headers=auth_header(user), json={"name": name})
+async def _create(c, user, auth_header, name="Music Assistant", password=PASSWORD):
+    r = await c.post("/api/auth/api-keys", headers=auth_header(user),
+                     json={"name": name, "password": password})
     assert r.status_code == 201, r.text
     return r.json()
 
@@ -168,7 +173,7 @@ async def test_name_is_trimmed(c, make_user, auth_header, raw, stored):
 @pytest.mark.parametrize("name", ["", "   ", "x" * 101])
 async def test_name_must_be_1_to_100_characters(c, make_user, auth_header, name):
     user = await make_user(username="namer")
-    r = await c.post("/api/auth/api-keys", headers=auth_header(user), json={"name": name})
+    r = await c.post("/api/auth/api-keys", headers=auth_header(user), json={"name": name, "password": PASSWORD})
     assert r.status_code == 422
     assert await _rows(user.id) == []
 
@@ -211,7 +216,7 @@ async def test_users_cannot_see_or_revoke_each_others_keys(c, make_user, auth_he
 async def test_the_demo_account_cannot_make_list_or_revoke_keys(c, make_user, auth_header):
     demo = await make_user(username="demo_k", role="demo")
 
-    made = await c.post("/api/auth/api-keys", headers=auth_header(demo), json={"name": "x"})
+    made = await c.post("/api/auth/api-keys", headers=auth_header(demo), json={"name": "x", "password": PASSWORD})
     listed = await c.get("/api/auth/api-keys", headers=auth_header(demo))
     revoked = await c.delete("/api/auth/api-keys/1", headers=auth_header(demo))
 
@@ -225,7 +230,7 @@ async def test_at_most_twenty_live_keys_and_revoking_frees_a_slot(c, make_user, 
     user = await make_user(username="hoarder")
     made = [await _create(c, user, auth_header, name=f"k{i}") for i in range(20)]
 
-    over = await c.post("/api/auth/api-keys", headers=auth_header(user), json={"name": "21"})
+    over = await c.post("/api/auth/api-keys", headers=auth_header(user), json={"name": "21", "password": PASSWORD})
     assert over.status_code == 409
     assert len(await _rows(user.id)) == 20
 
@@ -254,7 +259,7 @@ async def test_create_and_revoke_are_audited_without_the_key(c, make_user, auth_
 
 async def test_deleting_the_account_deletes_its_keys(c, make_user, auth_header):
     user = await make_user(username="leaver", password="pw12345")
-    await _create(c, user, auth_header)
+    await _create(c, user, auth_header, password="pw12345")
 
     r = await c.request("DELETE", "/api/auth/me", headers=auth_header(user),
                         json={"password": "pw12345"})
@@ -304,7 +309,7 @@ async def test_logout_all_kills_the_key(c, make_user, auth_header):
 
 async def test_a_password_change_kills_the_key(c, make_user, auth_header):
     user = await make_user(username="changer", password="oldpassword1")
-    made = await _create(c, user, auth_header)
+    made = await _create(c, user, auth_header, password="oldpassword1")
 
     r = await c.post("/api/auth/change-password", headers=auth_header(user),
                      json={"old_password": "oldpassword1", "new_password": "newpassword2"})
@@ -320,7 +325,7 @@ async def test_a_per_device_logout_leaves_the_key_working(c, make_user):
     })
     tokens = login.json()
     session = {"Authorization": f"Bearer {tokens['access_token']}"}
-    made = (await c.post("/api/auth/api-keys", headers=session, json={"name": "MA"})).json()
+    made = (await c.post("/api/auth/api-keys", headers=session, json={"name": "MA", "password": "pw12345"})).json()
 
     out = await c.post("/api/auth/logout", headers=session,
                        json={"refresh_token": tokens["refresh_token"]})
@@ -629,3 +634,57 @@ async def test_music_assistant_writes_end_to_end(c, make_user, auth_header, db):
             select(func.count()).select_from(Bookmark).where(Bookmark.user_id == user.id)
         )).scalar_one()
     assert count == 1
+
+
+# -- Making a key re-checks the password ------------------------------------
+#
+# A key outlives the session that made it: a per-device sign-out does not end
+# it. Without this, a stolen 24 h access token could mint itself a credential
+# that never expires, which is the same reason change-password and account
+# deletion ask for the password again (#264).
+
+async def test_create_needs_the_password(c, make_user, auth_header):
+    user = await make_user()
+    r = await c.post("/api/auth/api-keys", headers=auth_header(user), json={"name": "MA"})
+    assert r.status_code == 422
+    assert await _rows(user.id) == []
+
+
+async def test_create_refuses_a_wrong_password_and_audits_it(c, make_user, auth_header):
+    from models.audit_log import AuditLog
+    from database import async_session
+    from sqlalchemy import select
+
+    user = await make_user()
+    r = await c.post("/api/auth/api-keys", headers=auth_header(user),
+                     json={"name": "MA", "password": "not-the-password"})
+    assert r.status_code == 403
+    assert r.json()["detail"] == "Password is incorrect"
+    assert await _rows(user.id) == []
+    async with async_session() as s:
+        actions = (await s.execute(select(AuditLog.action))).scalars().all()
+    assert "api_key_create_failed" in actions
+
+
+async def test_wrong_passwords_lock_key_creation_like_a_password_change(c, make_user, auth_header):
+    from rate_limit import failed_password_changes
+
+    user = await make_user()
+    for _ in range(failed_password_changes.limit):
+        r = await c.post("/api/auth/api-keys", headers=auth_header(user),
+                         json={"name": "MA", "password": "wrong"})
+        assert r.status_code == 403
+    # Locked: even the right password is answered 429, so it is no oracle.
+    locked = await c.post("/api/auth/api-keys", headers=auth_header(user),
+                          json={"name": "MA", "password": PASSWORD})
+    assert locked.status_code == 429
+    assert "Retry-After" in locked.headers
+    assert await _rows(user.id) == []
+
+
+async def test_the_create_response_is_not_cacheable(c, make_user, auth_header):
+    user = await make_user()
+    r = await c.post("/api/auth/api-keys", headers=auth_header(user),
+                     json={"name": "MA", "password": PASSWORD})
+    assert r.status_code == 201
+    assert r.headers["cache-control"] == "no-store"

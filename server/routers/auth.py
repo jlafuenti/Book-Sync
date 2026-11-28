@@ -1066,11 +1066,52 @@ async def get_media_tokens_batch(
 async def create_api_key(
     body: ApiKeyCreate,
     request: Request,
+    response: Response,
     current_user: User = Depends(refuse_demo),
     db: AsyncSession = Depends(get_db, scope="function"),
 ):
     """Make a key and return it -- the only time it exists outside the client
-    it is pasted into. The server keeps its SHA-256 and nothing else."""
+    it is pasted into. The server keeps its SHA-256 and nothing else.
+
+    The password is re-checked. A key is not tied to a session, so a per-device
+    sign-out does not end it: without the check, anyone holding a stolen 24 h
+    access token could turn it into a credential that never expires. Same
+    per-user bucket as change-password and account deletion (#264), checked
+    before the password so a locked bucket is never an oracle.
+    """
+    user_key = str(current_user.id)
+    retry_after = failed_password_changes.retry_after(user_key)
+    if retry_after is not None:
+        await log_audit(
+            db, "api_key_create_locked", user_id=current_user.id,
+            details="API key creation temporarily locked after repeated failures",
+            ip_address=get_client_ip(request),
+        )
+        # Commit explicitly: the raise unwinds through get_db, which rolls the
+        # session back, and the audit row would silently never persist (#156).
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed attempts. Try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
+    if not verify_password(body.password, current_user.hashed_password):
+        failed_password_changes.record_failure(user_key)
+        await log_audit(
+            db, "api_key_create_failed", user_id=current_user.id,
+            details="Failed API key creation: password incorrect",
+            ip_address=get_client_ip(request),
+        )
+        # Same reason as above: persist the audit row before the raise.
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Password is incorrect",
+        )
+    failed_password_changes.clear(user_key)
+
+    # The body carries a credential: no cache, shared or private, may keep it.
+    response.headers["Cache-Control"] = "no-store"
     live = (await db.execute(
         select(func.count()).select_from(ApiKey).where(
             ApiKey.user_id == current_user.id, ApiKey.revoked_at.is_(None),

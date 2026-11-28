@@ -112,10 +112,15 @@
             "minLength": 1,
             "title": "Name",
             "type": "string"
+          },
+          "password": {
+            "title": "Password",
+            "type": "string"
           }
         },
         "required": [
-          "name"
+          "name",
+          "password"
         ],
         "title": "ApiKeyCreate",
         "type": "object"
@@ -7110,7 +7115,7 @@
         ]
       },
       "post": {
-        "description": "Make a key and return it -- the only time it exists outside the client\nit is pasted into. The server keeps its SHA-256 and nothing else.",
+        "description": "Make a key and return it -- the only time it exists outside the client\nit is pasted into. The server keeps its SHA-256 and nothing else.\n\nThe password is re-checked. A key is not tied to a session, so a per-device\nsign-out does not end it: without the check, anyone holding a stolen 24 h\naccess token could turn it into a credential that never expires. Same\nper-user bucket as change-password and account deletion (#264), checked\nbefore the password so a locked bucket is never an oracle.",
         "operationId": "create_api_key_api_auth_api_keys_post",
         "requestBody": {
           "content": {

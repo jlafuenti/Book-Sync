@@ -135,6 +135,11 @@ class ApiKeyCreate(BaseModel):
 
     #: Trimmed before the length check, so "   " is empty rather than a name.
     name: str = Field(..., min_length=1, max_length=100)
+    #: Re-checked even though the caller holds a valid access token, as for
+    #: `AccountDelete`: a key outlives the session that made it, so a token left
+    #: on a borrowed device must not be enough to mint one. Unbounded like the
+    #: other password fields, so no valid password is refused for its length.
+    password: str
 
     @field_validator("name", mode="before")
     @classmethod

@@ -31,6 +31,8 @@ export default function ConnectedApps({ user }) {
     const [error, setError] = useState('')
     const [creating, setCreating] = useState(false)
     const [name, setName] = useState('')
+    // Held only while the form is open; cleared on create and on cancel.
+    const [password, setPassword] = useState('')
     const [busy, setBusy] = useState(false)
     const [issued, setIssued] = useState(null)
     const [copyState, setCopyState] = useState('idle')
@@ -55,15 +57,16 @@ export default function ConnectedApps({ user }) {
 
     const handleCreate = async (e) => {
         e.preventDefault()
-        if (!trimmed || busy) return
+        if (!trimmed || !password || busy) return
         setBusy(true)
         setError('')
         try {
-            const made = await createApiKey(trimmed)
+            const made = await createApiKey(trimmed, password)
             setIssued(made)
             setCopyState('idle')
             setCreating(false)
             setName('')
+            setPassword('')
             await load()
         } catch (err) {
             setError(err.message)
@@ -206,15 +209,30 @@ export default function ConnectedApps({ user }) {
                                 onChange={e => setName(e.target.value)}
                             />
                         </div>
+                        <div className="form-group">
+                            <label htmlFor="api-key-password">Your password</label>
+                            <input
+                                id="api-key-password"
+                                type="password"
+                                className="form-input"
+                                autoComplete="current-password"
+                                value={password}
+                                onChange={e => setPassword(e.target.value)}
+                            />
+                            <div style={{ color: 'var(--text-muted)', fontSize: '0.8rem', marginTop: 4 }}>
+                                A key keeps working after you sign out of this device, so
+                                making one needs your password.
+                            </div>
+                        </div>
                         <div style={{ display: 'flex', gap: 8 }}>
-                            <button type="submit" className="btn btn-primary" disabled={!trimmed || busy}>
+                            <button type="submit" className="btn btn-primary" disabled={!trimmed || !password || busy}>
                                 {busy ? 'Creating…' : 'Create key'}
                             </button>
                             <button
                                 type="button"
                                 className="btn btn-secondary"
                                 disabled={busy}
-                                onClick={() => { setCreating(false); setName('') }}
+                                onClick={() => { setCreating(false); setName(''); setPassword('') }}
                             >
                                 Cancel
                             </button>

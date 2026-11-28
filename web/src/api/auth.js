@@ -167,10 +167,11 @@ export async function deleteAccount(password) {
  * `createApiKey` is the one and only time a key is returned; the server keeps
  * only its hash, and the list carries a display prefix instead.
  */
-export async function createApiKey(name) {
+export async function createApiKey(name, password) {
     const resp = await fetchWithAuth(`${API_BASE}/auth/api-keys`, {
         method: 'POST',
-        body: JSON.stringify({ name }),
+        // The password is re-checked server-side: a key outlives this session.
+        body: JSON.stringify({ name, password }),
     });
     return jsonOrThrow(resp, 'Failed to create API key');
 }

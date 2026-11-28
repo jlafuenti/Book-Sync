@@ -111,7 +111,20 @@ describe('ConnectedApps — create', () => {
         expect(create).toBeDisabled()
 
         fireEvent.change(screen.getByLabelText(/app name/i), { target: { value: 'Speaker' } })
+        // A name alone is not enough: the server re-checks the password.
+        expect(create).toBeDisabled()
+
+        fireEvent.change(screen.getByLabelText(/your password/i), { target: { value: 'pw' } })
         expect(create).toBeEnabled()
+    })
+
+    it('forgets the typed password once the key is made or the form is cancelled', async () => {
+        await renderLoaded([])
+        openForm()
+        fireEvent.change(screen.getByLabelText(/your password/i), { target: { value: 'pw' } })
+        fireEvent.click(screen.getByRole('button', { name: /cancel/i }))
+        openForm()
+        expect(screen.getByLabelText(/your password/i)).toHaveValue('')
     })
 
     it('shows the new key once, with a copy button and a warning, then reloads the list', async () => {
@@ -121,10 +134,11 @@ describe('ConnectedApps — create', () => {
 
         openForm()
         fireEvent.change(screen.getByLabelText(/app name/i), { target: { value: '  Living room ' } })
+        fireEvent.change(screen.getByLabelText(/your password/i), { target: { value: 'pw' } })
         fireEvent.click(screen.getByRole('button', { name: /create key/i }))
 
         expect(await screen.findByTestId('new-api-key')).toHaveTextContent(PLAINTEXT)
-        expect(createApiKeyMock).toHaveBeenCalledWith('Living room')
+        expect(createApiKeyMock).toHaveBeenCalledWith('Living room', 'pw')
         expect(screen.getByText(/won.t be shown again/i)).toBeInTheDocument()
         await waitFor(() => expect(screen.getAllByTestId('api-key-row')).toHaveLength(1))
         // The list row carries the prefix, never the key.
@@ -144,6 +158,7 @@ describe('ConnectedApps — create', () => {
 
         openForm()
         fireEvent.change(screen.getByLabelText(/app name/i), { target: { value: 'x' } })
+        fireEvent.change(screen.getByLabelText(/your password/i), { target: { value: 'pw' } })
         fireEvent.click(screen.getByRole('button', { name: /create key/i }))
         fireEvent.click(await screen.findByRole('button', { name: /^copy$/i }))
 
@@ -159,6 +174,7 @@ describe('ConnectedApps — create', () => {
 
         openForm()
         fireEvent.change(screen.getByLabelText(/app name/i), { target: { value: 'x' } })
+        fireEvent.change(screen.getByLabelText(/your password/i), { target: { value: 'pw' } })
         fireEvent.click(screen.getByRole('button', { name: /create key/i }))
         fireEvent.click(await screen.findByRole('button', { name: /^copy$/i }))
 
@@ -171,6 +187,7 @@ describe('ConnectedApps — create', () => {
 
         openForm()
         fireEvent.change(screen.getByLabelText(/app name/i), { target: { value: 'x' } })
+        fireEvent.change(screen.getByLabelText(/your password/i), { target: { value: 'pw' } })
         fireEvent.click(screen.getByRole('button', { name: /create key/i }))
 
         expect(await screen.findByText('You already have 20 API keys.')).toBeInTheDocument()

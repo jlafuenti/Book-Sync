@@ -138,9 +138,12 @@ is in [position-sync-contract.md](position-sync-contract.md), "Headless clients"
 
 **Managing keys** — session only, and refused for the `demo` account (`403 demo_account_locked`):
 
-- `POST /api/auth/api-keys` `{"name": "Music Assistant"}` → `201` with `id`, `name`, `key_prefix`,
+- `POST /api/auth/api-keys` `{"name": "Music Assistant", "password": "<your account password>"}` → `201` with `id`, `name`, `key_prefix`,
   `created_at`, `last_used_at` and `key`. The name is trimmed and must be 1–100 characters. A user
   may hold 20 live keys; the 21st is `409`.
+  The password is re-checked because a key outlives the session that made it; a wrong one is `403`,
+  and repeated failures answer `429` from the same per-user bucket as a password change. The
+  response is sent `Cache-Control: no-store`.
 - `GET /api/auth/api-keys` → the caller's live keys, newest first, without `key`. `last_used_at` is
   refreshed at most every five minutes.
 - `DELETE /api/auth/api-keys/{id}` → `204`. Another user's key, an unknown id or an already

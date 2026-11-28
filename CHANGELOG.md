@@ -28,7 +28,7 @@ operator must do by hand rather than read about afterwards.
   Admins assign the role from User Management; registration and invites cannot. A demo account is
   never given a forced password reset, so an admin reset is how its password is put back.
 - Per-user API keys for headless clients such as Music Assistant (#966). Make one on the web under
-  Account → Connected apps; it is shown once and sent as `Authorization: Bearer tandem_...`. A key
+  Account → Connected apps, confirming your password; it is shown once and sent as `Authorization: Bearer tandem_...`. A key
   reaches only the audiobook list and detail, chapters, audio and cover streaming, and its user's
   positions; every other route answers 403 `api_key_scope`. Revoking a key, a password change, an
   admin reset or signing out everywhere ends it. Managed through `POST`/`GET`/`DELETE
