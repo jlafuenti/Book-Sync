@@ -35,6 +35,16 @@ operator must do by hand rather than read about afterwards.
   admin reset or signing out everywhere ends it. Managed through `POST`/`GET`/`DELETE
   /api/auth/api-keys`; not offered to the demo account, and a key stops working if its account is
   switched to the demo role.
+- Play on speaker: the web player can hand its audiobook to a Music Assistant speaker and take it
+  back. An admin enables it on the System page with Music Assistant's URL and a long-lived token
+  (`music_assistant_enabled`, `music_assistant_url`, `music_assistant_token`; the token is stored
+  encrypted, and `POST /api/settings/test-music-assistant` checks the connection). The server does
+  the talking, through `GET /api/speakers`, `POST /api/speakers/{player_id}/play`, `GET
+  /api/speakers/{player_id}/state` and `POST /api/speakers/{player_id}/command`; each person needs
+  the Tandem provider installed in Music Assistant with their own API key, and the server refuses
+  (`speaker_account_not_linked`) rather than play through someone else's. While a speaker plays,
+  the browser writes no position: the provider does. Not offered to the demo account or to API
+  keys. Off until configured. See `docs/music-assistant.md`.
 
 ### Changed
 

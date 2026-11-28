@@ -268,6 +268,33 @@ contract, narrowed to audio:
 - **`device_id` names the player**, as `music-assistant:<instance>`, so the
   record says where the position came from.
 
+### Playing on a speaker
+
+The web player can hand its book to a Music Assistant speaker
+([music-assistant.md](music-assistant.md)). Two writers must never fight over
+one record, so the hand-off moves the *writer*, not just the audio:
+
+- **Hand-off: pause, flush, then play.** The player pauses, writes its
+  position through the ordinary save path (a session boundary, claiming
+  `source`) and **waits for the write** before asking the server to play.
+  Music Assistant resumes from the server's copy, and the last heartbeat may be
+  30 s old.
+- **While a speaker plays, the provider is the only writer.** The web player
+  sends no heartbeat, no pause or seek write and no unload keepalive: its
+  element sits paused at the hand-off position, and writing that would drag
+  the record back. `routers/speakers.py` writes nothing either.
+- **Coming back re-reads the server.** "This device" stops the speaker, waits
+  `SPEAKER_STOP_GRACE_MS` for the provider's stop-write, and reads the record.
+  If the record no longer names this device, the server's position is used; if
+  it still names this device (the provider's write has not landed), the last
+  polled speaker position is used instead, so a slow write cannot rewind the
+  listener to the hand-off point.
+- **A speaker that moves on is not stopped.** When polling shows the speaker
+  stopped, on something else, or on the book through another person's provider,
+  the player leaves speaker mode after two polls and does not send `stop`.
+- **Speaker mode is memory only.** A reload ends it on the web; the speaker
+  carries on and keeps writing.
+
 ## Re-transcription
 
 `epub_sentence_index` is a **sync-map coordinate**: it only means anything
