@@ -130,6 +130,35 @@ class InviteCreateResponse(InviteResponse):
     code: str
 
 
+class ApiKeyCreate(BaseModel):
+    """Body for `POST /api/auth/api-keys` (issue #966)."""
+
+    #: Trimmed before the length check, so "   " is empty rather than a name.
+    name: str = Field(..., min_length=1, max_length=100)
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _strip(cls, value):
+        return value.strip() if isinstance(value, str) else value
+
+
+class ApiKeyResponse(BaseModel):
+    """One API key as the Connected apps list shows it. **No key and no hash**:
+    the row holds only the hash, and the plaintext existed for one response."""
+
+    id: int
+    name: str
+    key_prefix: str
+    created_at: datetime
+    last_used_at: Optional[datetime] = None
+
+
+class ApiKeyCreateResponse(ApiKeyResponse):
+    """The create response, and the only place a key is ever returned."""
+
+    key: str
+
+
 class UserLogin(BaseModel):
     # max_length mirrors UserCreate: without it a login attempt could carry an
     # arbitrarily long username straight into the audit row's `details` (Text,
