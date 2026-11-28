@@ -238,6 +238,30 @@ keys on it). **The format follows actual consumption:**
 > Why: a player teardown save used to stamp `audiobook` seconds after the
 > reader closed, so a reading session still reopened the audiobook.
 
+### Headless clients (Music Assistant)
+
+A player with no reader of its own, such as the Music Assistant provider,
+authenticates with an API key (docs/api.md, "API keys") and follows the same
+contract, narrowed to audio:
+
+- **Writes go to `PUT /api/sync/position/audiobook/{id}`.** For a paired
+  audiobook the server folds the write onto the pair's record (issue #720), so
+  the client needs to know nothing about pairs.
+- **Claim `source: "audiobook"` only on a user-initiated play.** Heartbeats,
+  pause, stop, seek and transfer writes omit `source` and move only the
+  position. This is narrower than the native players' rule above on purpose: a
+  headless player cannot tell a user's pause from a speaker group being torn
+  down, so it claims only when it is sure.
+- **`captured_at` is when the position was sampled**, not when the write is
+  sent, so a write that sat in a retry queue is judged by its age.
+- **On `409`, adopt the returned position and do not retry the write.** The
+  body is the server's record: somebody read or listened further elsewhere.
+- **The ebook side is not derived on the server.** The write carries
+  `audio_position_ms` only; the readers re-derive their page from it through
+  the restore ladder's audio rung when they next open or come back.
+- **`device_id` names the player**, as `music-assistant:<instance>`, so the
+  record says where the position came from.
+
 ## Re-transcription
 
 `epub_sentence_index` is a **sync-map coordinate**: it only means anything
