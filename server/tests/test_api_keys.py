@@ -281,7 +281,7 @@ async def test_an_admin_deleting_the_account_deletes_its_keys(make_user, make_cl
 # ---------------------------------------------------------------------------
 
 async def test_an_unknown_key_is_401(c):
-    r = await c.get("/api/auth/me", headers=_key("tandem_" + "A" * 43))
+    r = await c.get("/api/auth/me", headers=_key("tandem_not-a-real-key"))
     assert r.status_code == 401
     assert r.json()["detail"] == "Invalid authentication credentials"
 
