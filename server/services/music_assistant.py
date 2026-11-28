@@ -1,0 +1,465 @@
+"""
+Music Assistant client for "Play on speaker".
+
+Music Assistant (MA) is a home music server that plays to speakers (Cast,
+Sonos, AirPlay, ...). A Tandem *provider* installed in MA (domain `tandem`)
+lets MA browse a person's audiobooks, play them, resume from Tandem's saved
+position, and write the position back to Tandem -- under its own device id,
+`music-assistant:<provider instance_id>` (docs/position-sync-contract.md,
+"Headless clients (Music Assistant)").
+
+This module is the other half: Tandem's *server* asking MA to play an
+audiobook on a speaker the user picked in the web player. The browser never
+talks to MA directly -- MA is plain HTTP on the LAN, the web app is HTTPS, and
+MA's token must stay on the server.
+
+**Tandem does not write positions for speaker playback.** The MA provider
+does, as its own device. Nothing here, and nothing in `routers/speakers.py`,
+touches the position tables except to *read* which provider instances already
+write as a given user.
+
+Every MA command name and argument shape lives in the `# --- commands ---`
+section below and nowhere else, so a correction to MA's API is a one-line
+change. The shapes come from MA 2.10's `/api-docs` and the official
+`music-assistant-client`; any field MA sends is read defensively, because a
+missing or oddly-typed field must not become a 500.
+
+Every failure is a `MusicAssistantError` carrying a stable `code` (the HTTP
+`detail` the web maps to a friendly message) and an HTTP `status`.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from dataclasses import dataclass
+from typing import Any, Iterable, Optional
+from urllib.parse import urlparse
+
+import httpx
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from models.bookmark import Bookmark, BookmarkLog
+from models.progress import UserProgress
+from models.settings import SystemSetting
+from services import credentials as credential_store
+from services.url_safety import UnsafeUrlError, assert_safe_url_async
+
+logger = logging.getLogger(__name__)
+
+# Credential-store key for MA's long-lived token (never a settings row).
+CREDENTIAL = "music_assistant"
+# MA's provider domain for the Tandem provider.
+PROVIDER_DOMAIN = "tandem"
+# The device id prefix the Tandem provider writes positions under.
+DEVICE_ID_PREFIX = "music-assistant:"
+
+SETTING_ENABLED = "music_assistant_enabled"
+SETTING_URL = "music_assistant_url"
+
+# MA answers on the LAN in milliseconds; a speaker command that takes longer
+# than this is not going to succeed, and the web player is waiting on it.
+TIMEOUT = httpx.Timeout(6.0, connect=3.0)
+
+# Test seam: tests install an `httpx.MockTransport` here. Production leaves it
+# None, so httpx uses its default transport.
+_TRANSPORT: Optional[httpx.AsyncBaseTransport] = None
+
+
+# ---------------------------------------------------------------------------
+# Errors
+# ---------------------------------------------------------------------------
+
+class MusicAssistantError(Exception):
+    """Any MA failure. `code` is the stable `detail` the API returns."""
+
+    code = "speaker_error"
+    status = 502
+
+    def __init__(self, message: str = "", *, code: Optional[str] = None, status: Optional[int] = None):
+        super().__init__(message or self.code)
+        if code is not None:
+            self.code = code
+        if status is not None:
+            self.status = status
+
+
+class NotConfigured(MusicAssistantError):
+    code = "speakers_not_configured"
+    status = 409
+
+
+class Unreachable(MusicAssistantError):
+    code = "speaker_unreachable"
+    status = 502
+
+
+class AuthRefused(MusicAssistantError):
+    code = "speaker_auth_failed"
+    status = 502
+
+
+class ProviderMissing(MusicAssistantError):
+    code = "speaker_provider_missing"
+    status = 409
+
+
+class ProviderUnavailable(MusicAssistantError):
+    code = "speaker_provider_unavailable"
+    status = 409
+
+
+class AccountNotLinked(MusicAssistantError):
+    code = "speaker_account_not_linked"
+    status = 409
+
+
+# ---------------------------------------------------------------------------
+# Connection
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class Connection:
+    url: str  # base URL, no trailing slash
+    token: str
+
+
+def validate_url(url: str) -> str:
+    """Syntactic check of an admin-entered MA URL; returns it normalised.
+
+    http/https with a hostname and no credentials. Where it *resolves* is the
+    SSRF guard's job, at request time (`load_connection`).
+    """
+    parsed = urlparse((url or "").strip())
+    if parsed.scheme not in ("http", "https"):
+        raise ValueError("must start with http:// or https://")
+    if not parsed.hostname:
+        raise ValueError("has no host name")
+    if parsed.username or parsed.password:
+        raise ValueError("must not carry a user name or password")
+    return url.strip().rstrip("/")
+
+
+async def _setting(db: AsyncSession, key: str) -> Optional[str]:
+    return (await db.execute(
+        select(SystemSetting.value).where(SystemSetting.key == key)
+    )).scalar_one_or_none()
+
+
+async def _stored(db: AsyncSession) -> tuple[bool, str, Optional[str]]:
+    enabled = str(await _setting(db, SETTING_ENABLED) or "").lower() == "true"
+    url = (await _setting(db, SETTING_URL) or "").strip()
+    token = await credential_store.get_credential(db, CREDENTIAL)
+    return enabled, url, token
+
+
+async def is_configured(db: AsyncSession) -> bool:
+    """Enabled, with a URL and a token on file. Makes no network call."""
+    enabled, url, token = await _stored(db)
+    return bool(enabled and url and token)
+
+
+async def load_connection(db: AsyncSession) -> Connection:
+    """The stored connection, URL-checked, or `NotConfigured`.
+
+    The URL is admin-supplied and is expected to be a private LAN address, so
+    the SSRF guard runs with `allow_private=True` -- the same admin-gated
+    decision as the Audiobookshelf and Jetson URLs (services/url_safety.py).
+    Loopback, link-local and cloud-metadata addresses stay refused.
+    """
+    enabled, url, token = await _stored(db)
+    if not (enabled and url and token):
+        raise NotConfigured()
+    try:
+        url = validate_url(url)
+        await assert_safe_url_async(url, allow_private=True)
+    except (ValueError, UnsafeUrlError) as e:
+        # UnsafeUrlError is a ValueError too; both mean the same to a caller.
+        logger.warning("Music Assistant URL refused: %s", e)
+        raise MusicAssistantError(str(e), code="speaker_url_rejected", status=409)
+    return Connection(url=url, token=token)
+
+
+# ---------------------------------------------------------------------------
+# Transport
+# ---------------------------------------------------------------------------
+
+def _client() -> httpx.AsyncClient:
+    # Redirects are never followed: a 3xx from MA is an error, not a hop to a
+    # host nobody validated.
+    return httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=False, transport=_TRANSPORT)
+
+
+def _decode(resp: httpx.Response) -> Any:
+    if resp.status_code in (401, 403):
+        raise AuthRefused(f"Music Assistant refused the token (HTTP {resp.status_code})")
+    if resp.status_code >= 300:
+        detail = ""
+        try:
+            body = resp.json()
+            if isinstance(body, dict):
+                detail = str(body.get("details") or body.get("error") or "")[:200]
+        except ValueError:
+            pass
+        logger.warning("Music Assistant answered HTTP %s %s", resp.status_code, detail)
+        raise MusicAssistantError(f"Music Assistant answered HTTP {resp.status_code}")
+    if not resp.content:
+        return None
+    try:
+        return resp.json()
+    except ValueError:
+        raise MusicAssistantError("Music Assistant answered with something that is not JSON")
+
+
+async def _send(method: str, url: str, **kwargs) -> Any:
+    try:
+        async with _client() as client:
+            resp = await client.request(method, url, **kwargs)
+    except httpx.TimeoutException as e:
+        raise Unreachable(f"Music Assistant did not answer in time: {e.__class__.__name__}", status=504)
+    except httpx.HTTPError as e:
+        raise Unreachable(f"Could not reach Music Assistant: {e.__class__.__name__}")
+    return _decode(resp)
+
+
+async def server_info(url: str) -> dict:
+    """`GET /info` -- needs no token."""
+    info = await _send("GET", f"{url.rstrip('/')}/info")
+    if not isinstance(info, dict):
+        raise MusicAssistantError("Music Assistant /info did not return an object")
+    return info
+
+
+async def command(conn: Connection, name: str, args: Optional[dict] = None) -> Any:
+    """One MA command: `POST /api` with `{"command", "args"}`; returns its result."""
+    return await _send(
+        "POST", f"{conn.url}/api",
+        json={"command": name, "args": args or {}},
+        headers={"Authorization": f"Bearer {conn.token}"},
+    )
+
+
+# --- commands ---------------------------------------------------------------
+# The only place MA command names and argument shapes are written down.
+
+async def get_players(conn: Connection) -> Any:
+    return await command(conn, "players/all")
+
+
+async def get_providers(conn: Connection) -> Any:
+    return await command(conn, "providers")
+
+
+async def get_active_queue(conn: Connection, player_id: str) -> Any:
+    return await command(conn, "player_queues/get_active_queue", {"player_id": player_id})
+
+
+async def play_media(conn: Connection, queue_id: str, uri: str) -> Any:
+    return await command(conn, "player_queues/play_media",
+                         {"queue_id": queue_id, "media": [uri], "option": "replace"})
+
+
+async def queue_pause(conn: Connection, queue_id: str) -> Any:
+    return await command(conn, "player_queues/pause", {"queue_id": queue_id})
+
+
+async def queue_resume(conn: Connection, queue_id: str) -> Any:
+    return await command(conn, "player_queues/play", {"queue_id": queue_id})
+
+
+async def queue_stop(conn: Connection, queue_id: str) -> Any:
+    return await command(conn, "player_queues/stop", {"queue_id": queue_id})
+
+
+async def queue_seek(conn: Connection, queue_id: str, position_s: float) -> Any:
+    # MA takes whole seconds into the current item.
+    return await command(conn, "player_queues/seek", {"queue_id": queue_id, "position": int(position_s)})
+
+
+async def set_volume(conn: Connection, player_id: str, volume: int) -> Any:
+    return await command(conn, "players/cmd/volume_set", {"player_id": player_id, "volume_level": int(volume)})
+
+
+def build_uri(instance_id: str, audiobook_id: int) -> str:
+    """The media URI MA plays a Tandem audiobook from."""
+    return f"{instance_id}://audiobook/{audiobook_id}"
+
+
+# ---------------------------------------------------------------------------
+# Pure helpers over MA's JSON
+# ---------------------------------------------------------------------------
+
+def _enum_str(value: Any) -> Optional[str]:
+    """MA serialises enums as strings; tolerate an object carrying `value`."""
+    if isinstance(value, dict):
+        value = value.get("value")
+    return value if isinstance(value, str) and value else None
+
+
+def _number(value: Any) -> Optional[float]:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def parse_player(raw: Any) -> Optional[dict]:
+    """One MA player as the picker shows it, or None for a row with no id."""
+    if not isinstance(raw, dict):
+        return None
+    player_id = raw.get("player_id")
+    if not isinstance(player_id, str) or not player_id:
+        return None
+    volume = _number(raw.get("volume_level"))
+    synced_to = raw.get("synced_to")
+    return {
+        "id": player_id,
+        "name": raw.get("display_name") or raw.get("name") or player_id,
+        "available": raw.get("available") is True,
+        "state": _enum_str(raw.get("playback_state")) or _enum_str(raw.get("state")) or "idle",
+        "volume": None if volume is None else int(round(volume)),
+        "kind": _enum_str(raw.get("type")) or "player",
+        "synced_to": synced_to if isinstance(synced_to, str) and synced_to else None,
+    }
+
+
+def visible_players(raws: Any) -> list[dict]:
+    """The speakers worth offering, sorted by name.
+
+    A player synced to another (`synced_to` set) is a member of a group that is
+    listed itself, so it is hidden and the group shows once. Players MA itself
+    hides or has disabled are hidden too.
+    """
+    if not isinstance(raws, list):
+        return []
+    out = []
+    for raw in raws:
+        player = parse_player(raw)
+        if player is None or player["synced_to"]:
+            continue
+        if raw.get("enabled") is False or raw.get("hidden") is True:
+            continue
+        player.pop("synced_to")
+        out.append(player)
+    return sorted(out, key=lambda p: str(p["name"]).casefold())
+
+
+def parse_queue(raw: Any) -> Optional[dict]:
+    """A player queue: what it plays and where it is."""
+    if not isinstance(raw, dict):
+        return None
+    item = raw.get("current_item")
+    item = item if isinstance(item, dict) else {}
+    media = item.get("media_item")
+    media = media if isinstance(media, dict) else {}
+    uri = media.get("uri") or item.get("uri")
+    return {
+        "queue_id": raw.get("queue_id") if isinstance(raw.get("queue_id"), str) else None,
+        "state": _enum_str(raw.get("state")) or "idle",
+        "elapsed_s": _number(raw.get("elapsed_time")),
+        "elapsed_updated_at": _number(raw.get("elapsed_time_last_updated")),
+        "current_uri": uri if isinstance(uri, str) else None,
+        "current_name": item.get("name") or media.get("name") or None,
+        "current_duration_s": _number(item.get("duration")),
+    }
+
+
+def tandem_audiobook_id(queue: Optional[dict], instance_id: Optional[str]) -> Optional[int]:
+    """The Tandem audiobook the queue is playing through *this* instance, or None.
+
+    Something played through another person's Tandem instance is not ours: its
+    position writes go to their account.
+    """
+    if not queue or not instance_id:
+        return None
+    uri = queue.get("current_uri")
+    if not isinstance(uri, str) or "://" not in uri:
+        return None
+    scheme, _, path = uri.partition("://")
+    kind, _, item_id = path.partition("/")
+    if scheme != instance_id or kind != "audiobook" or not item_id.isdigit():
+        return None
+    return int(item_id)
+
+
+_POSTFIX = re.compile(r"\[([^\]]+)\]\s*$")
+
+
+def name_postfix(name: Any) -> Optional[str]:
+    """The `[username]` MA appends to a provider's name, case-folded."""
+    if not isinstance(name, str):
+        return None
+    m = _POSTFIX.search(name)
+    return m.group(1).strip().casefold() if m else None
+
+
+def resolve_instance(providers: Any, username: str, evidence: Iterable[str]) -> str:
+    """Which Tandem provider instance in MA belongs to `username`.
+
+    An instance holds ONE Tandem account's API key and writes positions to that
+    account, so playing user B's request through user A's instance would move
+    A's bookmark. This refuses rather than guesses:
+
+    1. an instance whose name ends `[username]` (case-insensitive);
+    2. else an instance Tandem already holds writes from as this user
+       (`evidence`: instance ids from `linked_instance_ids`) -- but never one
+       whose name names somebody else;
+    3. else `AccountNotLinked`.
+
+    No Tandem instance at all is `ProviderMissing`; a matching instance that MA
+    reports unavailable is `ProviderUnavailable`.
+    """
+    rows = providers if isinstance(providers, list) else []
+    tandem = [
+        p for p in rows
+        if isinstance(p, dict) and p.get("domain") == PROVIDER_DOMAIN
+        and isinstance(p.get("instance_id"), str) and p.get("instance_id")
+    ]
+    if not tandem:
+        raise ProviderMissing()
+
+    me = (username or "").casefold()
+    evidence = set(evidence)
+    by_name = [p for p in tandem if name_postfix(p.get("name")) == me]
+    by_evidence = [
+        p for p in tandem
+        if p["instance_id"] in evidence and name_postfix(p.get("name")) in (None, me)
+    ]
+    for matches in (by_name, by_evidence):
+        if not matches:
+            continue
+        for p in matches:
+            if p.get("available", True) is not False:
+                return p["instance_id"]
+        raise ProviderUnavailable()
+    raise AccountNotLinked()
+
+
+# ---------------------------------------------------------------------------
+# Evidence: which MA instances already write as a user
+# ---------------------------------------------------------------------------
+
+async def linked_instance_ids(db: AsyncSession, user_id: int) -> set[str]:
+    """Provider instance ids with position writes on this user's records.
+
+    Read from the device ids the position tables keep: the canonical record's
+    last writer, its history rows and the progress projection. A device id is
+    client-supplied, so an instance that appears under more than one account is
+    evidence for none of them.
+    """
+    like = DEVICE_ID_PREFIX + "%"
+    queries = [
+        select(Bookmark.user_id, Bookmark.device_id).where(Bookmark.device_id.like(like)),
+        select(Bookmark.user_id, BookmarkLog.device_id)
+        .join(Bookmark, Bookmark.id == BookmarkLog.bookmark_id)
+        .where(BookmarkLog.device_id.like(like)),
+        select(UserProgress.user_id, UserProgress.device_id).where(UserProgress.device_id.like(like)),
+    ]
+    owners: dict[str, set[int]] = {}
+    for q in queries:
+        for uid, device_id in (await db.execute(q.distinct())).all():
+            instance = device_id[len(DEVICE_ID_PREFIX):]
+            if instance:
+                owners.setdefault(instance, set()).add(uid)
+    return {inst for inst, uids in owners.items() if uids == {user_id}}
+

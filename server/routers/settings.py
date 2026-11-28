@@ -1,5 +1,5 @@
 import secrets
-from typing import Dict, Any, List
+from typing import Dict, Any, List, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select
@@ -10,6 +10,7 @@ from routers.auth import get_current_user, get_admin_user
 from models.user import User
 from services import credentials as credential_store
 from services import google_books
+from services import music_assistant
 from config import settings as app_config
 from services import offhours
 from services import registration
@@ -60,6 +61,21 @@ class TestRemoteRequest(BaseModel):
     url: str
     key: str = ""
 
+
+class TestMusicAssistantRequest(BaseModel):
+    url: str
+    token: str = ""
+
+
+class MusicAssistantTestResult(BaseModel):
+    success: bool
+    server_version: Optional[str] = None
+    schema_version: Optional[int] = None
+    player_count: int
+    # How many Tandem provider instances MA has. Zero means "Play on speaker"
+    # will refuse with `speaker_provider_missing` until one is installed.
+    tandem_provider_count: int
+
 DEFAULT_SETTINGS = {
     "ebook_filename_patterns": [
         "<Author> - [<Series> <Book Number>] - <Title>",
@@ -107,6 +123,13 @@ DEFAULT_SETTINGS = {
     "abs_url": "",
     "abs_api_token": "",
     "abs_audiobooks_prefix": "",
+    # Music Assistant, for "Play on speaker" -- owned by
+    # services/music_assistant.py. The token lives in the credential store
+    # (never a settings row) and is masked on read like the ABS token. Off
+    # until an admin configures it.
+    "music_assistant_enabled": False,
+    "music_assistant_url": "",
+    "music_assistant_token": "",
     "hardcover_api_token": "",
     # Google Books API key (issue #739): stored in the credential store, never
     # a settings row; see services/google_books.py.
@@ -152,6 +175,10 @@ DEFAULT_SETTINGS = {
 #                        provider to default to. A derived boolean, *not* the
 #                        masked token: a non-admin learns only "an admin set
 #                        one", never anything about the credential itself.
+#   music_assistant_configured
+#                        web/src/components/SpeakerPicker.jsx — whether to offer
+#                        "Play on speaker" in the player. Derived the same way:
+#                        enabled + URL + token on file, never the URL or token.
 #
 # Adding a key here means deciding it is safe for a stranger with an account.
 # `tests/test_settings.py::test_settings_get_is_an_allowlist_below_admin` pins
@@ -160,6 +187,7 @@ DEFAULT_SETTINGS = {
 PLAIN_USER_SETTING_KEYS = (
     "abs_enabled",
     "hardcover_configured",
+    "music_assistant_configured",
     # The login screens read the mode *before* anyone signs in, through the
     # unauthenticated `GET /api/auth/registration`. It is here as well so an
     # already-signed-in admin console and a plain user see the same one field,
@@ -171,7 +199,9 @@ PLAIN_USER_SETTING_KEYS = (
 # Computed on every read from the credential store; never a `system_settings`
 # row. PUT drops them so a client that echoes the GET payload back cannot
 # create a stale duplicate of the derived truth.
-DERIVED_SETTING_KEYS = frozenset({"hardcover_configured", "google_books_key_from_env"})
+DERIVED_SETTING_KEYS = frozenset({
+    "hardcover_configured", "google_books_key_from_env", "music_assistant_configured",
+})
 
 
 @router.get("/", response_model=Dict[str, Any])
@@ -237,6 +267,15 @@ async def _all_settings(db: AsyncSession) -> Dict[str, Any]:
     google_key = await google_books.saved_key(db)
     settings_dict["google_books_api_key"] = _SECRET_PLACEHOLDER if google_key else ""
     settings_dict["google_books_key_from_env"] = not google_key and bool(app_config.google_books_api_key)
+
+    # Music Assistant token, masked; `music_assistant_configured` is the
+    # non-secret fact the player reads for every role.
+    ma_token = await credential_store.get_credential(db, music_assistant.CREDENTIAL)
+    settings_dict["music_assistant_token"] = _SECRET_PLACEHOLDER if ma_token else ""
+    settings_dict["music_assistant_configured"] = bool(
+        settings_dict.get("music_assistant_enabled") is True
+        and settings_dict.get("music_assistant_url") and ma_token
+    )
 
     return settings_dict
 
@@ -326,6 +365,19 @@ async def update_settings(
             )
         new_settings["transcription_language"] = language
 
+    # The Music Assistant URL is checked for shape here (http/https, a host, no
+    # credentials); where it resolves is checked at request time by the SSRF
+    # guard, since a LAN name may resolve differently later.
+    if "music_assistant_url" in new_settings:
+        raw = new_settings["music_assistant_url"]
+        raw = "" if raw is None else str(raw).strip()
+        if raw:
+            try:
+                raw = music_assistant.validate_url(raw)
+            except ValueError as e:
+                raise HTTPException(status_code=422, detail=f"music_assistant_url {e}")
+        new_settings["music_assistant_url"] = raw
+
     for key, value in new_settings.items():
         # Derived, read-only view keys (hardcover_configured) are computed on
         # read. A client that round-trips the GET payload must not persist one
@@ -361,6 +413,15 @@ async def update_settings(
                 await credential_store.delete_credential(db, "hardcover")
             else:
                 await credential_store.set_credential(db, "hardcover", str(value))
+            continue
+
+        if key == "music_assistant_token":
+            if value is None or value == _SECRET_PLACEHOLDER:
+                continue
+            if str(value).strip() == "":
+                await credential_store.delete_credential(db, music_assistant.CREDENTIAL)
+            else:
+                await credential_store.set_credential(db, music_assistant.CREDENTIAL, str(value).strip())
             continue
 
         if key == "google_books_api_key":
@@ -454,6 +515,59 @@ async def test_abs_connection(
         raise HTTPException(status_code=400, detail=f"Server returned HTTP {e.response.status_code}")
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Error: {str(e)}")
+
+
+@router.post("/test-music-assistant", response_model=MusicAssistantTestResult)
+async def test_music_assistant_connection(
+    body: TestMusicAssistantRequest,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    _: User = Depends(get_admin_user),
+):
+    """Check a Music Assistant connection: `/info` (no token) for the version,
+    then two authenticated commands, which is what proves the token.
+
+    Same placeholder fallback as test-abs: the mask or an empty field tests the
+    token already saved. The URL is admin-supplied and expected on the LAN, so
+    private addresses are allowed; loopback and link-local are not.
+    """
+    url = (body.url or "").strip()
+    if not url:
+        raise HTTPException(status_code=400, detail="URL is required")
+    try:
+        url = music_assistant.validate_url(url)
+        await assert_safe_url_async(url, allow_private=True)
+    except ValueError as e:  # UnsafeUrlError is a ValueError
+        raise HTTPException(status_code=400, detail=f"Invalid URL: {e}")
+
+    token = body.token if (body.token and body.token != _SECRET_PLACEHOLDER) else \
+        await credential_store.get_credential(db, music_assistant.CREDENTIAL)
+    if not token:
+        raise HTTPException(status_code=400, detail="A Music Assistant token is required")
+
+    conn = music_assistant.Connection(url=url, token=token)
+    try:
+        info = await music_assistant.server_info(url)
+        players = await music_assistant.get_players(conn)
+        providers = await music_assistant.get_providers(conn)
+    except music_assistant.AuthRefused:
+        raise HTTPException(status_code=400, detail="Music Assistant refused the token — create a long-lived "
+                                                    "token in your Music Assistant profile")
+    except music_assistant.Unreachable as e:
+        raise HTTPException(status_code=400, detail=f"Could not reach Music Assistant: {e}")
+    except music_assistant.MusicAssistantError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    version = info.get("server_version")
+    schema = info.get("schema_version")
+    tandem = [p for p in (providers if isinstance(providers, list) else [])
+              if isinstance(p, dict) and p.get("domain") == music_assistant.PROVIDER_DOMAIN]
+    return {
+        "success": True,
+        "server_version": version if isinstance(version, str) else None,
+        "schema_version": schema if isinstance(schema, int) and not isinstance(schema, bool) else None,
+        "player_count": len(players) if isinstance(players, list) else 0,
+        "tandem_provider_count": len(tandem),
+    }
 
 
 @router.post("/test-hardcover")

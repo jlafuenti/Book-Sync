@@ -1604,6 +1604,51 @@
         "title": "CleanupResponse",
         "type": "object"
       },
+      "CommandRequest": {
+        "properties": {
+          "action": {
+            "enum": [
+              "pause",
+              "resume",
+              "stop",
+              "seek",
+              "volume"
+            ],
+            "title": "Action",
+            "type": "string"
+          },
+          "position_s": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Position S"
+          },
+          "volume": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 0.0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volume"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "CommandRequest",
+        "type": "object"
+      },
       "CreateBackupRequest": {
         "properties": {
           "label": {
@@ -3392,6 +3437,51 @@
         "title": "MultiFileRemoveTracksResult",
         "type": "object"
       },
+      "MusicAssistantTestResult": {
+        "properties": {
+          "player_count": {
+            "title": "Player Count",
+            "type": "integer"
+          },
+          "schema_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Schema Version"
+          },
+          "server_version": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Server Version"
+          },
+          "success": {
+            "title": "Success",
+            "type": "boolean"
+          },
+          "tandem_provider_count": {
+            "title": "Tandem Provider Count",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "success",
+          "player_count",
+          "tandem_provider_count"
+        ],
+        "title": "MusicAssistantTestResult",
+        "type": "object"
+      },
       "NewItemsResponse": {
         "properties": {
           "audiobooks": {
@@ -3768,6 +3858,19 @@
           "failed"
         ],
         "title": "PlausibilityRecheckSummary",
+        "type": "object"
+      },
+      "PlayRequest": {
+        "properties": {
+          "audiobook_id": {
+            "title": "Audiobook Id",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "audiobook_id"
+        ],
+        "title": "PlayRequest",
         "type": "object"
       },
       "PositionHintPayload": {
@@ -4923,6 +5026,154 @@
         "title": "SourceConfigUpdate",
         "type": "object"
       },
+      "SpeakerList": {
+        "additionalProperties": false,
+        "properties": {
+          "configured": {
+            "title": "Configured",
+            "type": "boolean"
+          },
+          "players": {
+            "items": {
+              "$ref": "#/components/schemas/SpeakerPlayer"
+            },
+            "title": "Players",
+            "type": "array"
+          }
+        },
+        "required": [
+          "configured",
+          "players"
+        ],
+        "title": "SpeakerList",
+        "type": "object"
+      },
+      "SpeakerPlayer": {
+        "additionalProperties": false,
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "volume": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volume"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "available",
+          "state",
+          "kind"
+        ],
+        "title": "SpeakerPlayer",
+        "type": "object"
+      },
+      "SpeakerState": {
+        "additionalProperties": false,
+        "description": "What a speaker is doing. `audiobook_id` is set only when it is playing a\nTandem audiobook through *this user's* provider instance; otherwise it,\nthe position and the title are null, so nothing about someone else's\nlistening is disclosed.",
+        "properties": {
+          "audiobook_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Audiobook Id"
+          },
+          "duration_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Duration S"
+          },
+          "position_s": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Position S"
+          },
+          "position_updated_at": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Position Updated At"
+          },
+          "state": {
+            "title": "State",
+            "type": "string"
+          },
+          "title": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Title"
+          },
+          "volume": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Volume"
+          }
+        },
+        "required": [
+          "state"
+        ],
+        "title": "SpeakerState",
+        "type": "object"
+      },
       "SyncMapAuditResponse": {
         "additionalProperties": false,
         "properties": {
@@ -5661,6 +5912,24 @@
           }
         },
         "title": "TestHardcoverRequest",
+        "type": "object"
+      },
+      "TestMusicAssistantRequest": {
+        "properties": {
+          "token": {
+            "default": "",
+            "title": "Token",
+            "type": "string"
+          },
+          "url": {
+            "title": "Url",
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "title": "TestMusicAssistantRequest",
         "type": "object"
       },
       "TestRemoteRequest": {
@@ -11397,6 +11666,53 @@
         ]
       }
     },
+    "/api/settings/test-music-assistant": {
+      "post": {
+        "description": "Check a Music Assistant connection: `/info` (no token) for the version,\nthen two authenticated commands, which is what proves the token.\n\nSame placeholder fallback as test-abs: the mask or an empty field tests the\ntoken already saved. The URL is admin-supplied and expected on the LAN, so\nprivate addresses are allowed; loopback and link-local are not.",
+        "operationId": "test_music_assistant_connection_api_settings_test_music_assistant_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestMusicAssistantRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MusicAssistantTestResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Test Music Assistant Connection",
+        "tags": [
+          "settings"
+        ]
+      }
+    },
     "/api/settings/test-remote": {
       "post": {
         "description": "Test the connection to a remote transcription server from the backend.\nThis avoids CORS and VPN routing issues where the frontend browser\ncannot reach a local LAN IP like the Jetson directly.",
@@ -11464,6 +11780,197 @@
         "summary": "Generate Transcription Remote Key",
         "tags": [
           "settings"
+        ]
+      }
+    },
+    "/api/speakers": {
+      "get": {
+        "description": "The speakers MA offers. Not configured is a 200 with `configured: false`,\nso the web can hide the picker without treating it as an error.",
+        "operationId": "list_speakers_api_speakers_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpeakerList"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "List Speakers",
+        "tags": [
+          "speakers"
+        ]
+      }
+    },
+    "/api/speakers/{player_id}/command": {
+      "post": {
+        "description": "Transport for a speaker playing this user's book.\n\nRefused (`speaker_not_playing_yours`) when the speaker is playing anything\nelse: MA's token reaches every speaker in the house, and a Tandem account\nmay drive only its own hand-off.",
+        "operationId": "speaker_command_api_speakers__player_id__command_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "player_id",
+            "required": true,
+            "schema": {
+              "title": "Player Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CommandRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpeakerState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Speaker Command",
+        "tags": [
+          "speakers"
+        ]
+      }
+    },
+    "/api/speakers/{player_id}/play": {
+      "post": {
+        "description": "Start this audiobook on the speaker, replacing whatever it plays.\n\nMA asks the Tandem provider for the resume point itself, so playback starts\nat the server's saved position: the web flushes its own position before\ncalling this.",
+        "operationId": "play_on_speaker_api_speakers__player_id__play_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "player_id",
+            "required": true,
+            "schema": {
+              "title": "Player Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlayRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpeakerState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Play On Speaker",
+        "tags": [
+          "speakers"
+        ]
+      }
+    },
+    "/api/speakers/{player_id}/state": {
+      "get": {
+        "description": "What the speaker is playing and where. Polled by the web player every\nfew seconds while a speaker has the book.",
+        "operationId": "speaker_state_api_speakers__player_id__state_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "player_id",
+            "required": true,
+            "schema": {
+              "title": "Player Id",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpeakerState"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            },
+            "description": "Validation Error"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Speaker State",
+        "tags": [
+          "speakers"
         ]
       }
     },

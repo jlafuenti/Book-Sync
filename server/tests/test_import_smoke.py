@@ -24,6 +24,7 @@ ROUTER_MODULES = [
     "routers.library",
     "routers.match",
     "routers.settings",
+    "routers.speakers",
     "routers.stats",
     "routers.sync",
     "routers.transcription",
