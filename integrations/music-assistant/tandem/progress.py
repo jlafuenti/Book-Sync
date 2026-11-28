@@ -1,0 +1,127 @@
+"""What position write to send to Tandem, and when.
+
+No Music Assistant imports: this is the provider's write-back policy as a small pure
+state machine, tested on its own. The rules follow docs/position-sync-contract.md,
+"Headless clients (Music Assistant)":
+
+- The first write of a play session claims ``source: "audiobook"``; heartbeats and
+  pause/stop writes leave ``source`` out. A play session starts when Music Assistant
+  asks for stream details (someone pressed play, a queue started the book, or a
+  transfer to another player re-requested them).
+- ``fully_played`` also sends ``is_completed: true``, unless the position is far short
+  of the duration: a player that disconnects badly can report fully played early.
+- Position 0 without ``fully_played`` is Music Assistant's "mark as unplayed" (and a
+  heartbeat before the resume seek landed). A key cannot delete a position, so only
+  ``is_completed: false`` is sent and the stored position is left where it is.
+- There is no timer here: Music Assistant reports every 30 s and on pause/stop/skip.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from typing import Any
+
+from .mapping import parse_utc
+
+# A fully_played report this far (seconds) short of the end is not believed. Music
+# Assistant's own report interval; the Audiobookshelf provider uses the same guard.
+BOGUS_FULLY_PLAYED_MARGIN_S = 30
+
+
+@dataclass(frozen=True)
+class PositionWrite:
+    """One write to ``PUT /api/sync/position/audiobook/{id}``."""
+
+    audio_position_ms: int | None
+    is_completed: bool | None
+    claim_source: bool
+
+    def body(self, captured_at: datetime, device_id: str, device_name: str) -> dict[str, Any]:
+        """The JSON body. ``captured_at`` is when the position was sampled."""
+        if captured_at.tzinfo is None:
+            captured_at = captured_at.replace(tzinfo=UTC)
+        body: dict[str, Any] = {}
+        if self.claim_source:
+            body["source"] = "audiobook"
+        if self.audio_position_ms is not None:
+            body["audio_position_ms"] = self.audio_position_ms
+        if self.is_completed is not None:
+            body["is_completed"] = self.is_completed
+        body["captured_at"] = captured_at.astimezone(UTC).isoformat()
+        body["device_id"] = device_id
+        body["device_name"] = device_name
+        return body
+
+
+class ProgressTracker:
+    """Per provider instance: which books have an unused play-session claim."""
+
+    def __init__(self, device_id: str, device_name: str) -> None:
+        self.device_id = device_id
+        self.device_name = device_name
+        self._claims: set[str] = set()
+
+    def start_session(self, item_id: str) -> None:
+        """A play session started for this book (stream details were requested)."""
+        self._claims.add(item_id)
+
+    def end_session(self, item_id: str) -> None:
+        """Forget an unused claim (e.g. the stream could not be opened)."""
+        self._claims.discard(item_id)
+
+    def decide(
+        self,
+        item_id: str,
+        *,
+        position_s: int | float | None,
+        fully_played: bool,
+        duration_s: int | float | None,
+    ) -> PositionWrite | None:
+        """The write for one ``on_played`` report, or None to send nothing.
+
+        A write that moves the position consumes the book's claim, whether or not the
+        server then accepts it; a skipped report or an is_completed-only write does not.
+        """
+        position = max(int(position_s or 0), 0)
+        duration = max(int(duration_s or 0), 0)
+
+        if fully_played and duration and position < duration - BOGUS_FULLY_PLAYED_MARGIN_S:
+            return None
+
+        if position == 0:
+            # "Marked unplayed", or a report before the resume seek: never move to 0.
+            return PositionWrite(
+                audio_position_ms=None,
+                is_completed=bool(fully_played),
+                claim_source=False,
+            )
+
+        claim = item_id in self._claims
+        self._claims.discard(item_id)
+        return PositionWrite(
+            audio_position_ms=position * 1000,
+            is_completed=True if fully_played else None,
+            claim_source=claim,
+        )
+
+
+def resume_from_position(
+    record: dict[str, Any] | None,
+) -> tuple[bool, int, datetime | None] | None:
+    """A Tandem position record as Music Assistant's ``(fully_played, ms, timestamp)``.
+
+    None when there is no record (Tandem's 204). The timestamp is aware UTC, since
+    Music Assistant compares it with its own aware playlog time; ``captured_at`` is
+    preferred, ``updated_at`` stands in for a record that has none.
+    """
+    if record is None:
+        return None
+    position = record.get("audio_position_ms")
+    ms = (
+        int(position)
+        if isinstance(position, (int, float)) and not isinstance(position, bool)
+        else 0
+    )
+    stamp = parse_utc(record.get("captured_at")) or parse_utc(record.get("updated_at"))
+    return bool(record.get("is_completed", False)), max(ms, 0), stamp
