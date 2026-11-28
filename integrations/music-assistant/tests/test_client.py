@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 import aiohttp
 import pytest
 
-from fake_tandem import API_KEY, FakeTandem, book
+from fake_tandem import API_KEY, FakeTandem, book, position
 from tandem.client import (
     TandemAuthError,
     TandemClient,
@@ -216,6 +216,36 @@ async def test_get_position_204_is_none(client: TandemClient) -> None:
 async def test_get_position_returns_the_record(client: TandemClient, tandem: FakeTandem) -> None:
     tandem.positions[("pair", 40)] = {"audio_position_ms": 5000, "is_completed": False}
     assert (await client.get_position("pair", 40))["audio_position_ms"] == 5000
+
+
+async def test_iter_positions_walks_every_page(client: TandemClient, tandem: FakeTandem) -> None:
+    for i in range(1, 6):
+        tandem.positions[("audiobook", i)] = position("audiobook", i)
+    seen = [row["audiobook_id"] async for row in client.iter_positions(page_size=2)]
+    assert seen == [1, 2, 3, 4, 5]
+    listed = [r for r in tandem.requests if r.path == "/api/sync/positions"]
+    assert [r.query["page"] for r in listed] == ["1", "2", "3"]
+    assert all(r.query["limit"] == "2" for r in listed)
+
+
+async def test_iter_positions_with_none(client: TandemClient, tandem: FakeTandem) -> None:
+    assert [row async for row in client.iter_positions()] == []
+    assert len([r for r in tandem.requests if r.path == "/api/sync/positions"]) == 1
+
+
+async def test_iter_positions_stops_on_an_empty_page(
+    client: TandemClient, tandem: FakeTandem
+) -> None:
+    tandem.positions[("audiobook", 1)] = position("audiobook", 1)
+    tandem.total_override = 1000
+    assert len([row async for row in client.iter_positions(page_size=1)]) == 1
+
+
+async def test_iter_positions_errors_are_typed(client: TandemClient, tandem: FakeTandem) -> None:
+    tandem.fail[("GET", "/api/sync/positions")] = 401
+    with pytest.raises(TandemAuthError) as exc:
+        _ = [row async for row in client.iter_positions()]
+    assert str(exc.value) == "Tandem GET /api/sync/positions answered HTTP 401"
 
 
 async def test_put_position_accepted(client: TandemClient, tandem: FakeTandem) -> None:

@@ -14,10 +14,14 @@ state machine, tested on its own. The rules follow docs/position-sync-contract.m
   heartbeat before the resume seek landed). A key cannot delete a position, so only
   ``is_completed: false`` is sent and the stored position is left where it is.
 - There is no timer here: Music Assistant reports every 30 s and on pause/stop/skip.
+
+The other direction, Tandem's positions into Music Assistant's playlog, is read here
+too (:func:`positions_by_audiobook`); it never produces a write.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -125,3 +129,43 @@ def resume_from_position(
     )
     stamp = parse_utc(record.get("captured_at")) or parse_utc(record.get("updated_at"))
     return bool(record.get("is_completed", False)), max(ms, 0), stamp
+
+
+@dataclass(frozen=True)
+class ImportedPosition:
+    """One audiobook's Tandem position, as Music Assistant's playlog holds it."""
+
+    fully_played: bool
+    seconds: int
+    stamp: datetime | None
+
+
+def positions_by_audiobook(rows: Iterable[dict[str, Any]]) -> dict[str, ImportedPosition]:
+    """``GET /api/sync/positions`` rows keyed by audiobook id, for the playlog import.
+
+    A pair row names its audiobook in ``audiobook_id``, as an audiobook row does. When a
+    book has both (its own row predates the pairing), the pair's wins: reads do not fold,
+    and the pair's record is the one every device writes to. Ebook rows, and rows with
+    no audio position, are left out.
+    """
+    found: dict[str, tuple[bool, ImportedPosition]] = {}
+    for row in rows:
+        ident = row.get("audiobook_id")
+        position = row.get("audio_position_ms")
+        if not isinstance(ident, int) or isinstance(ident, bool) or ident <= 0:
+            continue
+        if not isinstance(position, int) or isinstance(position, bool) or position < 0:
+            continue
+        is_pair = row.get("scope") == "pair"
+        item_id = str(ident)
+        if item_id in found and found[item_id][0] and not is_pair:
+            continue
+        found[item_id] = (
+            is_pair,
+            ImportedPosition(
+                fully_played=bool(row.get("is_completed", False)),
+                seconds=position // 1000,
+                stamp=parse_utc(row.get("captured_at")) or parse_utc(row.get("updated_at")),
+            ),
+        )
+    return {item_id: entry for item_id, (_, entry) in found.items()}

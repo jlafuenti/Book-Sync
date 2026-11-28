@@ -158,23 +158,12 @@ class TandemClient:
             raise TandemNotFoundError(method, path, status)
         raise TandemError(method, path, status)
 
-    # -- account -------------------------------------------------------------
-
-    async def get_me(self) -> dict[str, Any]:
-        """``GET /api/auth/me``: who the key belongs to."""
-        _, data = await self._request("GET", "/api/auth/me")
-        return data if isinstance(data, dict) else {}
-
-    # -- library -------------------------------------------------------------
-
-    async def iter_audiobooks(self, page_size: int = PAGE_SIZE) -> AsyncIterator[dict[str, Any]]:
-        """Every audiobook row, walking ``GET /api/library/audiobooks`` page by page."""
+    async def _iter_pages(self, path: str, page_size: int) -> AsyncIterator[dict[str, Any]]:
+        """Every row of a paged list route (``items``/``total``, 1-based ``page``)."""
         page = 1
         while True:
             _, data = await self._request(
-                "GET",
-                "/api/library/audiobooks",
-                params={"page": str(page), "limit": str(page_size)},
+                "GET", path, params={"page": str(page), "limit": str(page_size)}
             )
             items = data.get("items") if isinstance(data, dict) else None
             if not items:
@@ -186,6 +175,19 @@ class TandemClient:
             if not isinstance(total, int) or page * page_size >= total:
                 return
             page += 1
+
+    # -- account -------------------------------------------------------------
+
+    async def get_me(self) -> dict[str, Any]:
+        """``GET /api/auth/me``: who the key belongs to."""
+        _, data = await self._request("GET", "/api/auth/me")
+        return data if isinstance(data, dict) else {}
+
+    # -- library -------------------------------------------------------------
+
+    def iter_audiobooks(self, page_size: int = PAGE_SIZE) -> AsyncIterator[dict[str, Any]]:
+        """Every audiobook row, walking ``GET /api/library/audiobooks`` page by page."""
+        return self._iter_pages("/api/library/audiobooks", page_size)
 
     async def get_audiobook(self, audiobook_id: object) -> dict[str, Any]:
         """``GET /api/library/audiobooks/{id}``, which also carries ``pair_id``."""
@@ -210,6 +212,14 @@ class TandemClient:
             "GET", f"/api/sync/position/{scope}/{checked}", expect=(200, 204)
         )
         return data if isinstance(data, dict) else None
+
+    def iter_positions(self, page_size: int = PAGE_SIZE) -> AsyncIterator[dict[str, Any]]:
+        """Every position the user has, walking ``GET /api/sync/positions`` page by page.
+
+        Rows of every scope come back. A pair row carries the pair's ``audiobook_id``
+        (and ``ebook_id``) as well as ``book_pair_id``; an ebook row has no audiobook.
+        """
+        return self._iter_pages("/api/sync/positions", page_size)
 
     async def put_audiobook_position(
         self, audiobook_id: object, body: dict[str, Any]

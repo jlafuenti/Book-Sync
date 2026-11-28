@@ -6,10 +6,13 @@ from datetime import UTC, datetime
 
 import pytest
 
+from fake_tandem import position
 from tandem.progress import (
     BOGUS_FULLY_PLAYED_MARGIN_S,
+    ImportedPosition,
     PositionWrite,
     ProgressTracker,
+    positions_by_audiobook,
     resume_from_position,
 )
 
@@ -166,3 +169,47 @@ def test_resume_from_a_record_with_no_time() -> None:
 
 def test_resume_from_nothing_is_none() -> None:
     assert resume_from_position(None) is None
+
+
+# -- reading Tandem's positions for Music Assistant's playlog --------------------
+
+
+def test_positions_are_keyed_by_audiobook() -> None:
+    rows = [
+        position("pair", 10, audiobook_id=1, ebook_id=5, audio_position_ms=125900),
+        position("audiobook", 2, audio_position_ms=7000, is_completed=True, captured_at=None),
+    ]
+    assert positions_by_audiobook(rows) == {
+        "1": ImportedPosition(
+            fully_played=False, seconds=125, stamp=datetime(2026, 2, 3, 4, 5, 6, tzinfo=UTC)
+        ),
+        # no captured_at: updated_at stands in, as for a resume
+        "2": ImportedPosition(
+            fully_played=True, seconds=7, stamp=datetime(2026, 2, 3, 4, 5, 7, tzinfo=UTC)
+        ),
+    }
+
+
+@pytest.mark.parametrize("pair_first", [True, False])
+def test_a_pair_row_beats_the_books_own_row(pair_first: bool) -> None:
+    pair = position("pair", 10, audiobook_id=1, audio_position_ms=90000)
+    own = position("audiobook", 1, audio_position_ms=5000)
+    rows = [pair, own] if pair_first else [own, pair]
+    assert positions_by_audiobook(rows)["1"].seconds == 90
+
+
+@pytest.mark.parametrize(
+    "row",
+    [
+        position("ebook", 5, audio_position_ms=1000),
+        position("pair", 10, audiobook_id=None),
+        position("pair", 10, audiobook_id=1, audio_position_ms=None, is_completed=True),
+        position("audiobook", 1, audio_position_ms="12"),
+        position("audiobook", 1, audio_position_ms=True),
+        position("audiobook", 1, audio_position_ms=-5),
+        position("audiobook", "1; drop"),
+        {"scope": "audiobook"},
+    ],
+)
+def test_rows_that_name_no_audio_position_are_skipped(row: dict) -> None:
+    assert positions_by_audiobook([row]) == {}

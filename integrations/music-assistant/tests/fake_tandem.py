@@ -43,6 +43,31 @@ def book(book_id: int, **overrides: Any) -> dict[str, Any]:
     return row
 
 
+def position(scope: str, ident: int, **overrides: Any) -> dict[str, Any]:
+    """One `PositionResponse`-shaped row, as `GET /api/sync/positions` lists it.
+
+    A pair row carries its pair's ``audiobook_id`` too, as the real server's does; pass
+    ``audiobook_id`` for it (and ``ebook_id`` for an ebook row).
+    """
+    row: dict[str, Any] = {
+        "scope": scope,
+        "book_pair_id": ident if scope == "pair" else None,
+        "ebook_id": ident if scope == "ebook" else None,
+        "audiobook_id": ident if scope == "audiobook" else None,
+        "source": "audiobook",
+        "anchor_revision": 1,
+        "audio_position_ms": 60000,
+        "is_completed": False,
+        "captured_at": "2026-02-03T04:05:06Z",
+        "updated_at": "2026-02-03T04:05:07Z",
+        "device_id": "phone-1",
+        "device_name": "Phone",
+        "hints": [],
+    }
+    row.update(overrides)
+    return row
+
+
 @dataclass
 class Recorded:
     method: str
@@ -74,6 +99,7 @@ class FakeTandem:
         app.router.add_get("/api/library/audiobooks", self._list)
         app.router.add_get("/api/library/audiobooks/{book_id}", self._detail)
         app.router.add_get("/api/library/audiobooks/{book_id}/chapters", self._chapters)
+        app.router.add_get("/api/sync/positions", self._list_positions)
         app.router.add_get("/api/sync/position/{scope}/{ident}", self._get_position)
         app.router.add_put("/api/sync/position/{scope}/{ident}", self._put_position)
         app.router.add_get("/api/files/covers/{filename}", self._cover)
@@ -145,6 +171,20 @@ class FakeTandem:
             return web.json_response({"detail": "Audiobook not found"}, status=404)
         return web.json_response(self.chapters.get(book_id, []))
 
+    async def _list_positions(self, request: web.Request) -> web.Response:
+        page = int(request.query.get("page", "1"))
+        limit = int(request.query.get("limit", "100"))
+        rows = list(self.positions.values())
+        start = (page - 1) * limit
+        return web.json_response(
+            {
+                "items": rows[start : start + limit],
+                "total": self.total_override if self.total_override is not None else len(rows),
+                "page": page,
+                "limit": limit,
+            }
+        )
+
     async def _get_position(self, request: web.Request) -> web.Response:
         key = (request.match_info["scope"], int(request.match_info["ident"]))
         if key not in self.positions:
@@ -161,7 +201,8 @@ class FakeTandem:
         stored = {
             "scope": scope,
             "book_pair_id": pair_id,
-            "audiobook_id": None if pair_id else ident,
+            # The real server fills a pair row's ids in from the pair (to_response_dict).
+            "audiobook_id": ident,
             "source": body.get("source", "audiobook"),
             "anchor_revision": 1,
             "audio_position_ms": body.get("audio_position_ms"),

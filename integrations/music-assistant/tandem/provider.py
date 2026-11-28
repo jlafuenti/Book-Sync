@@ -1,13 +1,18 @@
 """The Music Assistant provider for Tandem: thin glue over client/mapping/progress/proxy.
 
 Lists Tandem's audiobooks, streams them through a local proxy (so the API key stays in
-a header), resumes at Tandem's position and reports progress back. Only the public API
-is used, with one per-user API key (docs/api.md, "API keys").
+a header), resumes at Tandem's position and reports progress back. Tandem's positions are
+also copied into Music Assistant's playlog after each library sync and every few minutes,
+so books started elsewhere show as in progress. Only the public API is used, with one
+per-user API key (docs/api.md, "API keys").
 """
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from collections.abc import AsyncGenerator, Callable
+from contextlib import suppress
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
@@ -41,7 +46,12 @@ from .client import (
 )
 from .constants import CONF_API_KEY, CONF_URL, CONF_USERNAME, DEVICE_ID_PREFIX, DEVICE_NAME
 from .mapping import BookFields, ChapterFields, parse_book, parse_chapters
-from .progress import ProgressTracker, resume_from_position
+from .progress import (
+    ImportedPosition,
+    ProgressTracker,
+    positions_by_audiobook,
+    resume_from_position,
+)
 from .proxy import StreamTokens, proxy_audio
 from .setup_flow import AUTH_FAILED
 
@@ -50,6 +60,11 @@ if TYPE_CHECKING:
 
 # BROWSE needs no code: MusicProvider.browse lists the library's audiobooks by itself.
 SUPPORTED_FEATURES = {ProviderFeature.LIBRARY_AUDIOBOOKS, ProviderFeature.BROWSE}
+
+# How often (seconds) Tandem's positions are copied into Music Assistant's playlog,
+# besides after every library sync. One paged request; Music Assistant is only called for
+# a book whose position changed.
+POSITIONS_REFRESH_S = 300
 
 
 def content_type_for(file_format: str | None) -> ContentType:
@@ -67,6 +82,7 @@ class TandemProvider(MusicProvider):
     _progress: ProgressTracker
     _unregister_route: Callable[[], None] | None = None
     _username: str | None = None
+    _positions_task: asyncio.Task[None] | None = None
 
     @property
     def is_streaming_provider(self) -> bool:
@@ -109,12 +125,24 @@ class TandemProvider(MusicProvider):
         self._progress = ProgressTracker(
             device_id=f"{DEVICE_ID_PREFIX}{self.instance_id}", device_name=DEVICE_NAME
         )
+        # What the playlog import last gave Music Assistant, per audiobook, and when
+        # Music Assistant last reported playing each book (see _import_positions).
+        self._imported: dict[str, tuple[bool, int]] = {}
+        self._reported_at: dict[str, datetime] = {}
+        self._import_lock = asyncio.Lock()
+        self._positions_failing = False
         self._unregister_route = self.mass.streams.register_dynamic_route(
             self.stream_route, self._handle_stream_request
         )
+        self._positions_task = self.mass.create_task(self._refresh_positions_loop())
 
     async def unload(self, is_removed: bool = False) -> None:
-        """Drop the stream route and every issued stream token."""
+        """Stop the position refresh, drop the stream route and every stream token."""
+        if self._positions_task is not None:
+            self._positions_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._positions_task
+            self._positions_task = None
         if self._unregister_route is not None:
             self._unregister_route()
             self._unregister_route = None
@@ -123,6 +151,12 @@ class TandemProvider(MusicProvider):
         await super().unload(is_removed)
 
     # -- library ---------------------------------------------------------------
+
+    async def sync_library(self, media_type: MediaType) -> None:
+        """Music Assistant's library sync, then Tandem's positions into its playlog."""
+        await super().sync_library(media_type)
+        if media_type == MediaType.AUDIOBOOK:
+            await self._import_positions()
 
     async def get_library_audiobooks(self) -> AsyncGenerator[Audiobook]:
         """Every Tandem audiobook, with chapters (cached until the file changes)."""
@@ -209,6 +243,8 @@ class TandemProvider(MusicProvider):
         if media_type != MediaType.AUDIOBOOK:
             return
         sampled_at = datetime.now(UTC)
+        # Music Assistant's own record of this book is now at least this new.
+        self._reported_at[prov_item_id] = sampled_at
         try:
             duration = getattr(media_item, "duration", None)
             if not duration and (known := self._books.get(prov_item_id)):
@@ -241,6 +277,93 @@ class TandemProvider(MusicProvider):
         pair_id = result.position.get("book_pair_id")
         if isinstance(pair_id, int):
             self._pair_ids[prov_item_id] = pair_id
+
+    # -- positions into Music Assistant's playlog -------------------------------
+
+    async def _refresh_positions_loop(self) -> None:
+        while True:
+            await asyncio.sleep(POSITIONS_REFRESH_S)
+            await self._import_positions()
+
+    async def _import_positions(self) -> None:
+        """Copy Tandem's positions into Music Assistant's playlog. Never raises.
+
+        This is what puts a book started on another device in Music Assistant's "In
+        progress" row. It only ever reads from Tandem: the playlog calls pass
+        ``provider_instance_id``, which is what stops Music Assistant forwarding them to
+        ``on_played`` (it would otherwise write them straight back).
+
+        Music Assistant is called only for a book whose position changed since the last
+        import, and not when it has reported playing the book more recently than Tandem's
+        record was taken: that report is in its playlog already, and is usually where
+        Tandem's record came from. A book whose position was removed in Tandem is marked
+        unplayed, but only if this import put it there.
+        """
+        if self._import_lock.locked():
+            return  # a sync and the timer met; one import is enough
+        async with self._import_lock:
+            try:
+                entries = positions_by_audiobook(
+                    [row async for row in self._client.iter_positions()]
+                )
+            except TandemError as err:
+                level = logging.DEBUG if self._positions_failing else logging.WARNING
+                self._positions_failing = True
+                self.logger.log(level, "Could not read the Tandem positions: %s", err)
+                return
+            except Exception as err:  # noqa: BLE001 - must never break a sync or the timer
+                self._positions_failing = True
+                self.logger.warning("Could not read the Tandem positions: %s", type(err).__name__)
+                return
+            self._positions_failing = False
+            for item_id, entry in entries.items():
+                await self._import_position(item_id, entry)
+            for item_id in [i for i in self._imported if i not in entries]:
+                await self._import_position(item_id, None)
+
+    async def _import_position(self, item_id: str, entry: ImportedPosition | None) -> None:
+        """One book's playlog update; None clears what an earlier import put there."""
+        value = (entry.fully_played, entry.seconds) if entry is not None else None
+        if self._imported.get(item_id) == value:
+            return
+        reported = self._reported_at.get(item_id)
+        if (
+            entry is not None
+            and reported is not None
+            and (entry.stamp is None or entry.stamp <= reported)
+        ):
+            return
+        try:
+            library_item = await self.mass.music.get_library_item_by_prov_id(
+                media_type=MediaType.AUDIOBOOK,
+                item_id=item_id,
+                provider_instance_id_or_domain=self.instance_id,
+            )
+            if library_item is None:
+                if entry is None:
+                    self._imported.pop(item_id, None)
+                return  # not in Music Assistant's library (yet): the next import retries
+            if entry is None or (entry.seconds == 0 and not entry.fully_played):
+                await self.mass.music.mark_item_unplayed(
+                    library_item, provider_instance_id=self.instance_id
+                )
+            else:
+                await self.mass.music.mark_item_played(
+                    library_item,
+                    fully_played=entry.fully_played,
+                    seconds_played=entry.seconds,
+                    user_initiated=False,
+                    provider_instance_id=self.instance_id,
+                )
+        except Exception as err:  # noqa: BLE001 - one book must not stop the others
+            self.logger.warning(
+                "Could not update the playlog for audiobook %s: %s", item_id, type(err).__name__
+            )
+            return
+        if value is None:
+            self._imported.pop(item_id, None)
+        else:
+            self._imported[item_id] = value
 
     # -- helpers ---------------------------------------------------------------
 

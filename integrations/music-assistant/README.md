@@ -111,6 +111,14 @@ Assistant's user settings can limit each person to their own instance.
 - **Somebody listened further elsewhere.** If Tandem already holds a newer position (you kept
   reading on your phone), Tandem refuses the older one and the next report saves the live
   position. Nothing is retried in the background.
+- **"In progress" in Music Assistant.** After each library sync, and every 5 minutes while the
+  provider is loaded, Tandem's positions are copied into Music Assistant's own play history: a
+  book you started on your phone or in the ebook (for a paired book) shows in Music Assistant's
+  "In progress" row, and a book finished in Tandem shows as played. This only reads from Tandem;
+  it never writes a position back or marks a book as what you were last doing. A book is
+  updated only when its Tandem position changed, and not when Music Assistant itself played it
+  more recently than Tandem's position was saved. A position removed in Tandem is removed from
+  Music Assistant's history too, if this copy had put it there.
 - Saved positions show **Music Assistant** as the device.
 
 ## Limitations
@@ -163,11 +171,12 @@ Assistant's user settings can limit each person to their own instance.
 ## What is and is not tested
 
 `tests/` covers the HTTP client (auth header, key hygiene, paging, error typing), the mapping of
-Tandem's JSON to Music Assistant fields, the progress rules above, the stream proxy (Range
-requests, status and header forwarding, chunked copy, token expiry), the setup flow, and the glue
-against the real `music-assistant-models` package with a stub of the Music Assistant server
-classes (`tests/ma_stub`). Not tested here: loading inside a real Music Assistant, the setup form
-as the Music Assistant frontend renders it, and playback on real players.
+Tandem's JSON to Music Assistant fields, the progress rules above, the copy of Tandem's positions
+into the playlog, the stream proxy (Range requests, status and header forwarding, chunked copy,
+token expiry), the setup flow, and the glue against the real `music-assistant-models` package with a
+stub of the Music Assistant server classes (`tests/ma_stub`). Not tested here: loading inside a real
+Music Assistant, the setup form as the Music Assistant frontend renders it, playback on real
+players, and how Music Assistant's "In progress" row shows the copied positions.
 
 ## Tests
 

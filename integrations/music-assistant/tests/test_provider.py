@@ -6,9 +6,10 @@ tests/ma_stub (Music Assistant is not on PyPI); see its docstring for what it mi
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import AsyncIterator, Callable
-from datetime import UTC, datetime
+from collections.abc import AsyncIterator, Callable, Coroutine
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -28,7 +29,8 @@ from music_assistant_models.errors import LoginFailed, MediaNotFoundError, Setup
 from music_assistant_models.media_items import Audiobook, MediaItemCollection
 from music_assistant_models.provider import ProviderManifest
 
-from fake_tandem import API_KEY, AUDIO_BYTES, FakeTandem, book
+from fake_tandem import API_KEY, AUDIO_BYTES, FakeTandem, book, position
+from tandem import provider as provider_module
 from tandem import setup
 from tandem.constants import CONF_API_KEY, CONF_URL, CONF_USERNAME
 from tandem.provider import TandemProvider
@@ -53,10 +55,132 @@ class FakeStreams:
         return lambda: self.routes.pop(path, None)
 
 
+class FakeAudiobooks:
+    """``mass.music.audiobooks``: just the library the stub's sync_library fills."""
+
+    def __init__(self) -> None:
+        self.library: dict[str, Audiobook] = {}  # provider item id -> library item
+
+    async def add_item_to_library(self, item: Audiobook) -> Audiobook:
+        library_item = Audiobook.from_dict(item.to_dict())
+        library_item.item_id = str(len(self.library) + 100)
+        library_item.provider = "library"
+        self.library[item.item_id] = library_item
+        return library_item
+
+
+class FakeMusic:
+    """``mass.music``: the playlog calls, with the real signatures (v2.10.14).
+
+    Like the real controller, a call without ``provider_instance_id`` is forwarded to the
+    owning provider's ``on_played`` (the real one does it in a task; here it is awaited,
+    so a test sees the write it causes). A call with it is not: that is how a provider
+    reports its own account's progress without being told about it again.
+    """
+
+    def __init__(self, mass: FakeMass) -> None:
+        self._mass = mass
+        self.audiobooks = FakeAudiobooks()
+        self.calls: list[tuple[str, str, dict[str, Any]]] = []
+        self.fail_with: Exception | None = None
+
+    async def get_library_item_by_prov_id(
+        self, media_type: MediaType, item_id: str, provider_instance_id_or_domain: str
+    ) -> Audiobook | None:
+        assert media_type == MediaType.AUDIOBOOK
+        assert provider_instance_id_or_domain == INSTANCE
+        return self.audiobooks.library.get(item_id)
+
+    async def mark_item_played(
+        self,
+        media_item: Audiobook,
+        fully_played: bool = True,
+        seconds_played: int | None = None,
+        is_playing: bool = False,
+        userid: str | None = None,
+        queue_id: str | None = None,
+        user_initiated: bool = True,
+        skip_artist_ids: list[str] | None = None,
+        playback_speed: float | None = None,
+        provider_instance_id: str | None = None,
+    ) -> None:
+        if self.fail_with is not None:
+            raise self.fail_with
+        self.calls.append(
+            (
+                "played",
+                self._prov_item_id(media_item),
+                {
+                    "fully_played": fully_played,
+                    "seconds_played": seconds_played,
+                    "user_initiated": user_initiated,
+                    "provider_instance_id": provider_instance_id,
+                },
+            )
+        )
+        if not provider_instance_id:
+            await self._forward(media_item, fully_played, seconds_played or 0, is_playing)
+
+    async def mark_item_unplayed(
+        self,
+        media_item: Audiobook,
+        userid: str | None = None,
+        provider_instance_id: str | None = None,
+    ) -> None:
+        if self.fail_with is not None:
+            raise self.fail_with
+        self.calls.append(
+            (
+                "unplayed",
+                self._prov_item_id(media_item),
+                {"provider_instance_id": provider_instance_id},
+            )
+        )
+        if not provider_instance_id:
+            await self._forward(media_item, False, 0, False)
+
+    @staticmethod
+    def _prov_item_id(media_item: Audiobook) -> str:
+        (mapping,) = media_item.provider_mappings
+        return mapping.item_id
+
+    async def _forward(
+        self, media_item: Audiobook, fully_played: bool, position: int, is_playing: bool
+    ) -> None:
+        for mapping in media_item.provider_mappings:
+            prov = self._mass.providers.get(mapping.provider_instance)
+            if prov is not None:
+                await prov.on_played(
+                    media_type=media_item.media_type,
+                    prov_item_id=mapping.item_id,
+                    fully_played=fully_played,
+                    position=position,
+                    media_item=media_item,
+                    is_playing=is_playing,
+                )
+
+
 class FakeMass:
     def __init__(self, session: aiohttp.ClientSession) -> None:
         self.http_session = session
         self.streams = FakeStreams()
+        self.music = FakeMusic(self)
+        self.providers: dict[str, Any] = {}
+        self.tasks: list[asyncio.Task[Any]] = []
+
+    def create_task(
+        self,
+        target: Coroutine[Any, Any, Any],
+        *args: Any,
+        task_id: str | None = None,
+        abort_existing: bool = False,
+        eager_start: bool = True,
+        log_exceptions: bool = True,
+        **kwargs: Any,
+    ) -> asyncio.Task[Any]:
+        task = asyncio.ensure_future(target)
+        self.tasks.append(task)
+        return task
 
 
 def manifest() -> ProviderManifest:
@@ -79,14 +203,20 @@ def mass(http_session: aiohttp.ClientSession) -> FakeMass:
 
 
 @pytest.fixture
-async def provider(mass: FakeMass, base_url: str, tandem: FakeTandem) -> TandemProvider:
+async def provider(
+    mass: FakeMass, base_url: str, tandem: FakeTandem
+) -> AsyncIterator[TandemProvider]:
     tandem.books = [book(1), book(2, format="mp3", filename="two.mp3", cover_path=None)]
     tandem.pair_ids = {1: 10}
     tandem.chapters = {1: [{"id": 0, "start_time": 0.0, "end_time": 60.0, "title": "One"}]}
     tandem.covers = {"audiobook_1.jpg": b"\xff\xd8cover"}
     prov = await setup(mass, manifest(), config(base_url))
     await prov.handle_async_init()
-    return prov
+    mass.providers[INSTANCE] = prov
+    try:
+        yield prov
+    finally:
+        await prov.unload()
 
 
 @pytest.fixture
@@ -424,3 +554,224 @@ async def test_a_write_updates_the_pair_cache(provider: TandemProvider, tandem: 
     tandem.pair_ids[2] = 20
     await provider.on_played(MediaType.AUDIOBOOK, "2", False, 30, b)
     assert provider._pair_ids["2"] == 20
+
+
+# -- importing Tandem's positions into Music Assistant's playlog -----------------
+
+
+def _marks(mass: FakeMass) -> list[tuple[str, str, dict[str, Any]]]:
+    return mass.music.calls
+
+
+async def _synced(provider: TandemProvider) -> None:
+    await provider.sync_library(MediaType.AUDIOBOOK)
+
+
+async def test_sync_imports_positions_into_the_playlog(
+    provider: TandemProvider, mass: FakeMass, tandem: FakeTandem
+) -> None:
+    # Book 1 is paired: its position is the pair's row, which names the audiobook.
+    tandem.positions[("pair", 10)] = position(
+        "pair", 10, audiobook_id=1, ebook_id=5, audio_position_ms=125400
+    )
+    tandem.positions[("audiobook", 2)] = position(
+        "audiobook", 2, audio_position_ms=3600000, is_completed=True
+    )
+    await _synced(provider)
+    assert set(mass.music.audiobooks.library) == {"1", "2"}
+    assert sorted(_marks(mass)) == [
+        (
+            "played",
+            "1",
+            {
+                "fully_played": False,
+                "seconds_played": 125,
+                "user_initiated": False,
+                "provider_instance_id": INSTANCE,
+            },
+        ),
+        (
+            "played",
+            "2",
+            {
+                "fully_played": True,
+                "seconds_played": 3600,
+                "user_initiated": False,
+                "provider_instance_id": INSTANCE,
+            },
+        ),
+    ]
+
+
+async def test_an_import_never_writes_back(
+    provider: TandemProvider, mass: FakeMass, tandem: FakeTandem
+) -> None:
+    tandem.positions[("audiobook", 2)] = position("audiobook", 2, audio_position_ms=30000)
+    tandem.positions[("pair", 10)] = position("pair", 10, audiobook_id=1, audio_position_ms=0)
+    await _synced(provider)
+    assert len(_marks(mass)) == 2
+    assert [r for r in tandem.requests if r.method != "GET"] == []
+
+
+async def test_the_pair_row_wins_over_a_stale_standalone_row(
+    provider: TandemProvider, mass: FakeMass, tandem: FakeTandem
+) -> None:
+    # Written before the book was paired; reads do not fold, the pair is the live one.
+    tandem.positions[("pair", 10)] = position("pair", 10, audiobook_id=1, audio_position_ms=90000)
+    tandem.positions[("audiobook", 1)] = position("audiobook", 1, audio_position_ms=5000)
+    await _synced(provider)
+    ((kind, item_id, args),) = _marks(mass)
+    assert (kind, item_id, args["seconds_played"]) == ("played", "1", 90)
+
+
+async def test_rows_without_an_audio_position_are_skipped(
+    provider: TandemProvider, mass: FakeMass, tandem: FakeTandem
+) -> None:
+    tandem.positions[("pair", 10)] = position(
+        "pair", 10, audiobook_id=1, audio_position_ms=None, is_completed=True
+    )
+    tandem.positions[("ebook", 5)] = position("ebook", 5, audio_position_ms=None)
+    tandem.positions[("audiobook", 99)] = position("audiobook", 99)  # not in MA's library
+    await _synced(provider)
+    assert _marks(mass) == []
+
+
+async def test_position_zero_is_marked_unplayed(
+    provider: TandemProvider, mass: FakeMass, tandem: FakeTandem
+) -> None:
+    tandem.positions[("audiobook", 2)] = position("audiobook", 2, audio_position_ms=400)
+    await _synced(provider)
+    assert _marks(mass) == [("unplayed", "2", {"provider_instance_id": INSTANCE})]
+
+
+async def test_only_changes_reach_music_assistant(
+    provider: TandemProvider, mass: FakeMass, tandem: FakeTandem
+) -> None:
+    tandem.positions[("audiobook", 2)] = position("audiobook", 2, audio_position_ms=30000)
+    await _synced(provider)
+    await provider._import_positions()
+    assert len(_marks(mass)) == 1
+    tandem.positions[("audiobook", 2)] = position(
+        "audiobook", 2, audio_position_ms=45000, captured_at="2026-02-04T00:00:00Z"
+    )
+    await provider._import_positions()
+    assert [args["seconds_played"] for _, _, args in _marks(mass)] == [30, 45]
+
+
+async def test_a_book_missing_from_the_library_is_imported_once_it_arrives(
+    provider: TandemProvider, mass: FakeMass, tandem: FakeTandem
+) -> None:
+    tandem.positions[("audiobook", 2)] = position("audiobook", 2, audio_position_ms=30000)
+    await provider._import_positions()  # before the first library sync
+    assert _marks(mass) == []
+    await _synced(provider)
+    assert [item_id for _, item_id, _ in _marks(mass)] == ["2"]
+
+
+async def test_a_position_removed_in_tandem_is_removed_from_the_playlog(
+    provider: TandemProvider, mass: FakeMass, tandem: FakeTandem
+) -> None:
+    tandem.positions[("audiobook", 2)] = position("audiobook", 2, audio_position_ms=30000)
+    await _synced(provider)
+    del tandem.positions[("audiobook", 2)]  # reset in Tandem
+    await provider._import_positions()
+    await provider._import_positions()
+    assert [(kind, item_id) for kind, item_id, _ in _marks(mass)] == [
+        ("played", "2"),
+        ("unplayed", "2"),
+    ]
+
+
+async def test_music_assistants_newer_report_is_not_overwritten(
+    provider: TandemProvider, mass: FakeMass, tandem: FakeTandem
+) -> None:
+    await _synced(provider)
+    b = await provider.get_audiobook("2")
+    tandem.conflict_body = {"audio_position_ms": 1000, "is_completed": False}
+    await provider.on_played(MediaType.AUDIOBOOK, "2", False, 300, b)  # MA's playlog: 300 s
+    tandem.positions[("audiobook", 2)] = position(
+        "audiobook", 2, audio_position_ms=120000, captured_at="2026-01-01T00:00:00Z"
+    )
+    await provider._import_positions()
+    assert _marks(mass) == []
+    # ... but a position saved elsewhere after that report is.
+    later = (datetime.now(UTC) + timedelta(minutes=1)).isoformat()
+    tandem.positions[("audiobook", 2)] = position(
+        "audiobook", 2, audio_position_ms=120000, captured_at=later
+    )
+    await provider._import_positions()
+    assert [args["seconds_played"] for _, _, args in _marks(mass)] == [120]
+
+
+async def test_the_providers_own_writes_are_not_imported_back(
+    provider: TandemProvider, mass: FakeMass, tandem: FakeTandem
+) -> None:
+    await _synced(provider)
+    b = await provider.get_audiobook("2")
+    await provider.on_played(MediaType.AUDIOBOOK, "2", False, 300, b)
+    assert ("audiobook", 2) in tandem.positions
+    await provider._import_positions()
+    assert _marks(mass) == []
+
+
+async def test_an_unreachable_tandem_does_not_break_the_sync(
+    provider: TandemProvider,
+    mass: FakeMass,
+    tandem: FakeTandem,
+    base_url: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    tandem.fail[("GET", "/api/sync/positions")] = 401
+    with caplog.at_level(logging.DEBUG):
+        await _synced(provider)
+    assert set(mass.music.audiobooks.library) == {"1", "2"}
+    assert "401" in caplog.text
+    assert API_KEY not in caplog.text
+    assert base_url.split("//")[1] not in caplog.text
+    warnings = [r for r in caplog.records if r.levelno >= logging.WARNING]
+    assert len(warnings) == 1
+    # Repeats while it stays down are quieter, and a recovery logs nothing at warning.
+    caplog.clear()
+    with caplog.at_level(logging.DEBUG):
+        await provider._import_positions()
+        del tandem.fail[("GET", "/api/sync/positions")]
+        await provider._import_positions()
+        tandem.fail[("GET", "/api/sync/positions")] = 500
+        await provider._import_positions()
+    levels = [r.levelno for r in caplog.records if "positions" in r.getMessage()]
+    assert levels == [logging.DEBUG, logging.WARNING]
+
+
+async def test_a_music_assistant_error_skips_the_item_only(
+    provider: TandemProvider, mass: FakeMass, tandem: FakeTandem, caplog: pytest.LogCaptureFixture
+) -> None:
+    await _synced(provider)
+    tandem.positions[("audiobook", 2)] = position("audiobook", 2, audio_position_ms=30000)
+    mass.music.fail_with = RuntimeError("database is locked")
+    with caplog.at_level(logging.DEBUG):
+        await provider._import_positions()  # does not raise
+    assert "RuntimeError" in caplog.text
+    mass.music.fail_with = None
+    await provider._import_positions()  # not cached as imported: tried again
+    assert [item_id for _, item_id, _ in _marks(mass)] == ["2"]
+
+
+async def test_positions_are_refreshed_periodically_until_unload(
+    mass: FakeMass, base_url: str, tandem: FakeTandem, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(provider_module, "POSITIONS_REFRESH_S", 0.01)
+    tandem.books = [book(2)]
+    prov = await setup(mass, manifest(), config(base_url))
+    await prov.handle_async_init()
+    await prov.sync_library(MediaType.AUDIOBOOK)
+    tandem.positions[("audiobook", 2)] = position("audiobook", 2, audio_position_ms=30000)
+    for _ in range(200):
+        if _marks(mass):
+            break
+        await asyncio.sleep(0.01)
+    assert [item_id for _, item_id, _ in _marks(mass)] == ["2"]
+    await prov.unload()
+    assert all(t.done() for t in mass.tasks)
+    listed = len([r for r in tandem.requests if r.path == "/api/sync/positions"])
+    await asyncio.sleep(0.05)
+    assert len([r for r in tandem.requests if r.path == "/api/sync/positions"]) == listed
