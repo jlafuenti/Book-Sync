@@ -111,8 +111,9 @@ async def proxy_audio(
                 await response.write(chunk)
             await response.write_eof()
             return response
-    except (ConnectionResetError, aiohttp.ClientConnectionResetError):
-        # ffmpeg went away (a seek, a stop): nothing to report.
+    except (ConnectionError, aiohttp.ClientConnectionResetError):
+        # ffmpeg went away (a pause, a seek, a stop): nothing to report. Music
+        # Assistant's aiohttp raises a bare ConnectionError("Connection lost") here.
         logger.debug("Stream reader closed the connection for %s", path)
         return response if response is not None else web.Response(status=499)
     except (aiohttp.ClientError, TimeoutError, TandemError) as err:

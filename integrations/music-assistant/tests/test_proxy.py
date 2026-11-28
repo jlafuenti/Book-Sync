@@ -241,3 +241,49 @@ async def test_the_body_is_streamed_in_chunks(
             assert await resp.read() == AUDIO_BYTES
     finally:
         await server.close()
+
+
+@pytest.mark.parametrize(
+    "error", [ConnectionError("Connection lost"), ConnectionResetError(104, "reset")]
+)
+async def test_a_reader_that_goes_away_is_not_an_error(
+    tandem: FakeTandem,
+    base_url: str,
+    http_session: aiohttp.ClientSession,
+    tokens: StreamTokens,
+    monkeypatch: pytest.MonkeyPatch,
+    error: Exception,
+) -> None:
+    # A pause or a seek closes ffmpeg's connection mid-body. Seen on a real Music
+    # Assistant as a bare ``ConnectionError: Connection lost`` from the write, which
+    # must end the request quietly instead of escaping as a logged traceback.
+    tandem.books = [book(1)]
+    client = TandemClient(http_session, base_url, API_KEY)
+    escaped: list[BaseException] = []
+
+    async def lost(self: web.StreamResponse, data: bytes) -> None:
+        raise error
+
+    monkeypatch.setattr(web.StreamResponse, "write", lost)
+
+    async def handler(request: web.Request) -> web.StreamResponse:
+        try:
+            return await proxy_audio(request, tokens=tokens, client=client, logger=LOGGER)
+        except BaseException as err:
+            escaped.append(err)
+            raise
+
+    app = web.Application()
+    app.router.add_get("/stream", handler)
+    server = TestServer(app)
+    await server.start_server()
+    try:
+        t = tokens.issue("1")
+        async with (
+            aiohttp.ClientSession() as s,
+            s.get(server.make_url("/stream"), params={"t": t}) as resp,
+        ):
+            assert resp.status == 200
+    finally:
+        await server.close()
+    assert escaped == []
