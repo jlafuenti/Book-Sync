@@ -250,7 +250,11 @@ class TandemProvider(MusicProvider):
             if not duration and (known := self._books.get(prov_item_id)):
                 duration = known.duration_s
             write = self._progress.decide(
-                prov_item_id, position_s=position, fully_played=fully_played, duration_s=duration
+                prov_item_id,
+                position_s=position,
+                fully_played=fully_played,
+                duration_s=duration,
+                is_playing=is_playing,
             )
             if write is None:
                 self.logger.debug(

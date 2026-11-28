@@ -21,7 +21,8 @@ too (:func:`positions_by_audiobook`); it never produces a write.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+import time
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
@@ -32,6 +33,10 @@ from .mapping import parse_utc
 # Assistant's own report interval; the Audiobookshelf provider uses the same guard.
 BOGUS_FULLY_PLAYED_MARGIN_S = 30
 
+# Seconds of continuous listening between two history entries (Tandem's web player
+# uses the same half hour).
+HISTORY_INTERVAL_S = 30 * 60
+
 
 @dataclass(frozen=True)
 class PositionWrite:
@@ -40,6 +45,7 @@ class PositionWrite:
     audio_position_ms: int | None
     is_completed: bool | None
     claim_source: bool
+    log_history: bool = False
 
     def body(self, captured_at: datetime, device_id: str, device_name: str) -> dict[str, Any]:
         """The JSON body. ``captured_at`` is when the position was sampled."""
@@ -52,6 +58,8 @@ class PositionWrite:
             body["audio_position_ms"] = self.audio_position_ms
         if self.is_completed is not None:
             body["is_completed"] = self.is_completed
+        if self.log_history:
+            body["append_to_log"] = True
         body["captured_at"] = captured_at.astimezone(UTC).isoformat()
         body["device_id"] = device_id
         body["device_name"] = device_name
@@ -61,10 +69,14 @@ class PositionWrite:
 class ProgressTracker:
     """Per provider instance: which books have an unused play-session claim."""
 
-    def __init__(self, device_id: str, device_name: str) -> None:
+    def __init__(
+        self, device_id: str, device_name: str, clock: Callable[[], float] = time.monotonic
+    ) -> None:
         self.device_id = device_id
         self.device_name = device_name
         self._claims: set[str] = set()
+        self._clock = clock
+        self._logged_at: dict[str, float] = {}
 
     def start_session(self, item_id: str) -> None:
         """A play session started for this book (stream details were requested)."""
@@ -81,11 +93,18 @@ class ProgressTracker:
         position_s: int | float | None,
         fully_played: bool,
         duration_s: int | float | None,
+        is_playing: bool = True,
     ) -> PositionWrite | None:
         """The write for one ``on_played`` report, or None to send nothing.
 
         A write that moves the position consumes the book's claim, whether or not the
         server then accepts it; a skipped report or an is_completed-only write does not.
+
+        A position write also asks for a history entry (``append_to_log``) when it is the
+        first of a play session, when playback is no longer running (pause, stop, end of
+        the book), and every half hour of listening in between: the cadence Tandem's own
+        players use, so the book's position history shows where Music Assistant started
+        and stopped without an entry per heartbeat.
         """
         position = max(int(position_s or 0), 0)
         duration = max(int(duration_s or 0), 0)
@@ -103,10 +122,22 @@ class ProgressTracker:
 
         claim = item_id in self._claims
         self._claims.discard(item_id)
+        now = self._clock()
+        logged_at = self._logged_at.get(item_id)
+        log = (
+            claim
+            or fully_played
+            or not is_playing
+            or logged_at is None
+            or now - logged_at >= HISTORY_INTERVAL_S
+        )
+        if log:
+            self._logged_at[item_id] = now
         return PositionWrite(
             audio_position_ms=position * 1000,
             is_completed=True if fully_played else None,
             claim_source=claim,
+            log_history=log,
         )
 
 

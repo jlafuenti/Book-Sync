@@ -9,6 +9,7 @@ import pytest
 from fake_tandem import position
 from tandem.progress import (
     BOGUS_FULLY_PLAYED_MARGIN_S,
+    HISTORY_INTERVAL_S,
     ImportedPosition,
     PositionWrite,
     ProgressTracker,
@@ -27,10 +28,13 @@ def tracker() -> ProgressTracker:
 def test_first_write_after_play_claims_source(tracker: ProgressTracker) -> None:
     tracker.start_session("1")
     write = tracker.decide("1", position_s=42, fully_played=False, duration_s=3600)
-    assert write == PositionWrite(audio_position_ms=42000, is_completed=None, claim_source=True)
+    assert write == PositionWrite(
+        audio_position_ms=42000, is_completed=None, claim_source=True, log_history=True
+    )
     assert write.body(T0, tracker.device_id, tracker.device_name) == {
         "source": "audiobook",
         "audio_position_ms": 42000,
+        "append_to_log": True,
         "captured_at": "2026-03-04T05:06:07+00:00",
         "device_id": "music-assistant:tandem--abc",
         "device_name": "Music Assistant",
@@ -72,7 +76,9 @@ def test_a_new_play_session_claims_again(tracker: ProgressTracker) -> None:
 def test_fully_played_sends_is_completed(tracker: ProgressTracker) -> None:
     tracker.start_session("1")
     write = tracker.decide("1", position_s=3590, fully_played=True, duration_s=3600)
-    assert write == PositionWrite(audio_position_ms=3590000, is_completed=True, claim_source=True)
+    assert write == PositionWrite(
+        audio_position_ms=3590000, is_completed=True, claim_source=True, log_history=True
+    )
     assert write.body(T0, "d", "n")["is_completed"] is True
 
 
@@ -213,3 +219,76 @@ def test_a_pair_row_beats_the_books_own_row(pair_first: bool) -> None:
 )
 def test_rows_that_name_no_audio_position_are_skipped(row: dict) -> None:
     assert positions_by_audiobook([row]) == {}
+
+
+# -- history entries -------------------------------------------------------------
+
+
+class Clock:
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def clock() -> Clock:
+    return Clock()
+
+
+@pytest.fixture
+def timed(clock: Clock) -> ProgressTracker:
+    return ProgressTracker(device_id="d", device_name="Music Assistant", clock=clock)
+
+
+def _logs(write: PositionWrite | None) -> bool:
+    assert write is not None
+    return "append_to_log" in write.body(T0, "d", "Music Assistant")
+
+
+def test_play_start_adds_a_history_entry(timed: ProgressTracker) -> None:
+    timed.start_session("1")
+    assert _logs(timed.decide("1", position_s=42, fully_played=False, duration_s=3600))
+
+
+def test_a_playing_heartbeat_adds_none(timed: ProgressTracker, clock: Clock) -> None:
+    timed.start_session("1")
+    timed.decide("1", position_s=42, fully_played=False, duration_s=3600)
+    clock.now += 30
+    write = timed.decide("1", position_s=72, fully_played=False, duration_s=3600, is_playing=True)
+    assert not _logs(write)
+
+
+def test_a_pause_or_stop_adds_a_history_entry(timed: ProgressTracker, clock: Clock) -> None:
+    timed.start_session("1")
+    timed.decide("1", position_s=42, fully_played=False, duration_s=3600)
+    clock.now += 30
+    write = timed.decide("1", position_s=72, fully_played=False, duration_s=3600, is_playing=False)
+    assert _logs(write)
+
+
+def test_long_listening_adds_an_entry_every_half_hour(
+    timed: ProgressTracker, clock: Clock
+) -> None:
+    timed.start_session("1")
+    timed.decide("1", position_s=42, fully_played=False, duration_s=36000)
+    clock.now += HISTORY_INTERVAL_S - 1
+    early = timed.decide("1", position_s=1800, fully_played=False, duration_s=36000, is_playing=True)
+    assert not _logs(early)
+    clock.now += 1
+    due = timed.decide("1", position_s=1801, fully_played=False, duration_s=36000, is_playing=True)
+    assert _logs(due)
+    clock.now += 30
+    after = timed.decide("1", position_s=1831, fully_played=False, duration_s=36000, is_playing=True)
+    assert not _logs(after)
+
+
+def test_finishing_a_book_adds_a_history_entry(timed: ProgressTracker) -> None:
+    write = timed.decide("1", position_s=3600, fully_played=True, duration_s=3600, is_playing=True)
+    assert _logs(write)
+
+
+def test_a_completion_only_write_never_logs(timed: ProgressTracker) -> None:
+    write = timed.decide("1", position_s=0, fully_played=False, duration_s=3600, is_playing=False)
+    assert not _logs(write)
