@@ -1,5 +1,8 @@
 import React, { createContext, useContext, useState, useRef, useCallback, useEffect } from 'react'
-import { getAudiobookStreamUrl, coverSrc } from '../api'
+import {
+    getAudiobookStreamUrl, coverSrc, getPosition, getDeviceId,
+    playOnSpeaker, getSpeakerState, speakerCommand, speakerErrorMessage,
+} from '../api'
 import {
     applyMetadata, applyPositionState, setPlaybackState, bindActionHandlers, clearMediaSession,
 } from '../lib/mediaSession'
@@ -46,6 +49,38 @@ export const STREAM_ERROR_MESSAGE =
 // How often the Media Session scrubber is updated from `timeupdate` (issue
 // #62). The OS interpolates between updates, so ~1 s is plenty.
 const POSITION_STATE_INTERVAL_MS = 1000
+
+// "Play on speaker" through Music Assistant: the player's remote mode. While a
+// speaker plays the book, the Tandem provider inside Music Assistant writes the
+// position (as `music-assistant:<instance>`), so this tab writes none at all —
+// a local write of the paused element's stale clock would fight it. See
+// docs/position-sync-contract.md § Playing on a speaker before changing any of
+// this. Remote mode is held in memory only and does not survive a reload.
+//
+// How often the speaker's state is polled while the tab is visible.
+export const SPEAKER_POLL_MS = 5000
+// After telling the speaker to stop, how long to give the provider's stop-write
+// to reach the server before re-reading the position from it.
+export const SPEAKER_STOP_GRACE_MS = 1500
+// Consecutive polls that show the speaker on something else (or stopped) before
+// leaving remote mode. One is not enough: MA reports the old item for a moment
+// while it switches.
+const SPEAKER_MISS_LIMIT = 2
+// Consecutive failed polls before giving up on the speaker.
+const SPEAKER_ERROR_LIMIT = 3
+// MA's `elapsed_time_last_updated` is MA's clock; trust the lag it implies only
+// when it is plausible, so a skewed clock cannot throw the display off.
+const MAX_SPEAKER_LAG_S = 60
+
+// Where a speaker is now, by its last sample: interpolated while it plays.
+function remotePositionOf(r) {
+    if (!r) return 0
+    let pos = r.positionS || 0
+    if (r.state === 'playing') pos += Math.max(0, (Date.now() - r.sampledAt) / 1000)
+    return r.durationS > 0 ? Math.min(pos, r.durationS) : pos
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 // Playback speed persists across sessions (issue #57). Kept in localStorage —
 // device-local, like Android's SharedPreferences equivalent.
@@ -117,6 +152,21 @@ export function AudioPlayerProvider({ children }) {
     // old book's position.
     const startCanPlayRef = useRef(null)
 
+    // Remote mode (Music Assistant). The ref is what every write path checks,
+    // synchronously; the state mirrors it for rendering. Null when this device
+    // plays. Otherwise { playerId, name, audiobookId, state, positionS,
+    // sampledAt, durationS, volume, connecting, misses, errors, seenOurs }.
+    const remoteRef = useRef(null)
+    const [remote, setRemoteState] = useState(null)
+    const [speakerError, setSpeakerError] = useState(null)
+    // Re-renders once a second while a speaker plays, so the interpolated
+    // position moves on screen between polls.
+    const [, setRemoteTick] = useState(0)
+    const commitRemote = useCallback((next) => {
+        remoteRef.current = next
+        setRemoteState(next)
+    }, [])
+
     const [currentAudiobook, setCurrentAudiobook] = useState(null) // { id, title, author, coverPath, durationSeconds, pairId, pairedEbookId }
     const [pairedEbookId, setPairedEbookId] = useState(null)
     const [playing, setPlaying] = useState(false)
@@ -181,6 +231,8 @@ export function AudioPlayerProvider({ children }) {
         const audio = audioRef.current
         const ab = target || currentAudiobookRef.current
         if (!audio || !ab) return Promise.resolve()
+        // A speaker has the book: its provider is the writer (remote mode).
+        if (remoteRef.current) return Promise.resolve()
         if (appendToLog) lastLogTimeRef.current = Date.now()
         pushInFlightRef.current = true
         return writePosition(positionTarget(ab, 'audiobook'), {
@@ -201,7 +253,7 @@ export function AudioPlayerProvider({ children }) {
     // Seek / speed changes: one write after the last change settles, so a
     // slider scrub doesn't turn into a burst of PUTs.
     const scheduleFlush = useCallback(() => {
-        if (!currentAudiobookRef.current) return
+        if (!currentAudiobookRef.current || remoteRef.current) return
         if (seekFlushTimerRef.current) clearTimeout(seekFlushTimerRef.current)
         seekFlushTimerRef.current = setTimeout(() => {
             seekFlushTimerRef.current = null
@@ -472,6 +524,9 @@ export function AudioPlayerProvider({ children }) {
             const audio = audioRef.current
             const ab = currentAudiobookRef.current
             if (!ab || !audio) return
+            // Remote mode: the element's clock is the hand-off position, long
+            // stale; the speaker's provider is writing the real one.
+            if (remoteRef.current) return
             const claimFormat = playingRef.current
             const target = positionTarget(ab, 'audiobook')
             const positionMs = Math.floor(positionSeconds() * 1000)
@@ -499,7 +554,213 @@ export function AudioPlayerProvider({ children }) {
         }
     }, [positionSeconds])
 
+    // ---- Remote mode: a Music Assistant speaker has the book ----
+
+    // Fold one `GET /api/speakers/{id}/state` (or play response) into the
+    // remote record. Returns false when the speaker is not on our book, or has
+    // stopped — a "miss" the poller counts.
+    const applySpeakerState = useCallback((st) => {
+        const r = remoteRef.current
+        if (!r || !st) return false
+        const volume = Number.isFinite(st.volume) ? st.volume : r.volume
+        const onOurs = st.audiobook_id === r.audiobookId && st.state !== 'idle'
+        if (!onOurs) {
+            commitRemote({ ...r, volume, connecting: false, misses: r.misses + 1, errors: 0 })
+            return false
+        }
+        let positionS = Number.isFinite(st.position_s) ? st.position_s : remotePositionOf(r)
+        if (st.state === 'playing' && Number.isFinite(st.position_s) && Number.isFinite(st.position_updated_at)) {
+            const lag = Date.now() / 1000 - st.position_updated_at
+            if (lag > 0 && lag <= MAX_SPEAKER_LAG_S) positionS += lag
+        }
+        commitRemote({
+            ...r, state: st.state, positionS, sampledAt: Date.now(),
+            durationS: Number.isFinite(st.duration_s) && st.duration_s > 0 ? st.duration_s : r.durationS,
+            volume, connecting: false, misses: 0, errors: 0, seenOurs: true,
+        })
+        return true
+    }, [commitRemote])
+
+    // Transport while remote: update the record optimistically (the next poll
+    // corrects it) and send the command. A failure is shown, not fatal — the
+    // poller decides whether the speaker is still ours.
+    const sendRemote = useCallback((action, args = {}, patch = {}) => {
+        const r = remoteRef.current
+        if (!r || r.connecting) return
+        commitRemote({ ...r, positionS: remotePositionOf(r), sampledAt: Date.now(), ...patch })
+        speakerCommand(r.playerId, action, args).catch((err) => setSpeakerError(speakerErrorMessage(err)))
+    }, [commitRemote])
+
+    // Come back from the speaker to this device.
+    //
+    // `stopSpeaker` when the speaker is still on our book (the user picked
+    // "This device", or stopped the player); not when it has moved on to
+    // something else, which is somebody else's listening now. The position is
+    // then re-read from the server — the single source of truth — once the
+    // provider's stop-write has had a moment to land. If the record still names
+    // *this* device, the provider's write has not arrived, and the last polled
+    // speaker position is used instead, so a slow write cannot send the
+    // listener back to where the hand-off began.
+    const leaveRemote = useCallback(async ({ resume = false, stopSpeaker = false } = {}) => {
+        const r = remoteRef.current
+        if (!r || r.leaving) return
+        commitRemote({ ...r, connecting: true, leaving: true })
+        if (stopSpeaker) {
+            try { await speakerCommand(r.playerId, 'stop', {}) } catch { /* it may be gone already */ }
+            await sleep(SPEAKER_STOP_GRACE_MS)
+        }
+        const polledS = remotePositionOf(r)
+        const ab = currentAudiobookRef.current
+        let targetS = polledS
+        if (ab) {
+            try {
+                const pos = await getPosition(...positionTarget(ab, 'audiobook'))
+                const serverS = pos && Number.isFinite(pos.audio_position_ms) ? pos.audio_position_ms / 1000 : null
+                const stillOurs = pos?.device_id && pos.device_id === getDeviceId()
+                if (serverS !== null && (!stillOurs || !r.seenOurs)) targetS = serverS
+            } catch {
+                // Offline: the last polled position is the best there is.
+            }
+        }
+        commitRemote(null)
+        const audio = audioRef.current
+        if (!audio || currentAudiobookRef.current?.id !== r.audiobookId) return
+        audio.currentTime = targetS
+        setCurrentTime(targetS)
+        applyPositionState({ duration: audio.duration, position: targetS, playbackRate: audio.playbackRate })
+        if (resume) audio.play()
+    }, [commitRemote])
+
+    const leaveRemoteRef = useRef(leaveRemote)
+    useEffect(() => { leaveRemoteRef.current = leaveRemote }, [leaveRemote])
+
+    // Hand the book to a speaker: (1) pause here, (2) flush the position and
+    // wait — Music Assistant resumes from the server's copy, and the last
+    // heartbeat may be 30 s old — (3) ask the server to play, (4) remote mode.
+    // A refusal at (3) restores local playback and says why.
+    const castToSpeaker = useCallback(async (player) => {
+        const audio = audioRef.current
+        const ab = currentAudiobookRef.current
+        if (!audio || !ab || !player?.id || pendingStartRef.current !== null) return false
+        if (remoteRef.current) {
+            if (remoteRef.current.playerId === player.id) return true
+            await leaveRemoteRef.current({ resume: false, stopSpeaker: true })
+        }
+        setSpeakerError(null)
+        const wasPlaying = !audio.paused
+        if (seekFlushTimerRef.current) {
+            clearTimeout(seekFlushTimerRef.current)
+            seekFlushTimerRef.current = null
+        }
+        audio.pause()
+        // Moving the book to a speaker is an explicit user command: it claims the format.
+        await flushPosition({ appendToLog: true, claimFormat: true })
+        const startS = positionSeconds()
+        commitRemote({
+            playerId: player.id, name: player.name || player.id, audiobookId: ab.id,
+            state: 'playing', positionS: startS, sampledAt: Date.now(),
+            durationS: duration || ab.durationSeconds || 0,
+            volume: Number.isFinite(player.volume) ? player.volume : null,
+            connecting: true, misses: 0, errors: 0, seenOurs: false,
+        })
+        try {
+            const st = await playOnSpeaker(player.id, ab.id)
+            if (!applySpeakerState(st)) {
+                // MA has not switched items yet; the poller will see it.
+                const r = remoteRef.current
+                if (r) commitRemote({ ...r, connecting: false, misses: 0 })
+            }
+            return true
+        } catch (err) {
+            commitRemote(null)
+            setSpeakerError(speakerErrorMessage(err))
+            if (wasPlaying) audio.play()
+            return false
+        }
+    }, [applySpeakerState, commitRemote, duration, flushPosition, positionSeconds])
+
+    const returnToDevice = useCallback(({ resume = true } = {}) => (
+        leaveRemote({ resume, stopSpeaker: true })
+    ), [leaveRemote])
+
+    const setSpeakerVolume = useCallback((volume) => {
+        const v = Math.max(0, Math.min(100, Math.round(volume)))
+        sendRemote('volume', { volume: v }, { volume: v })
+    }, [sendRemote])
+
+    const clearSpeakerError = useCallback(() => setSpeakerError(null), [])
+
+    // Poll the speaker while remote and the tab is visible; catch up at once
+    // when it becomes visible again.
+    const remotePlayerId = remote?.playerId || null
+    useEffect(() => {
+        if (!remotePlayerId) return
+        let timer = null
+        let cancelled = false
+        const poll = async () => {
+            const r = remoteRef.current
+            if (!r || r.playerId !== remotePlayerId || r.connecting) return
+            try {
+                const st = await getSpeakerState(remotePlayerId)
+                if (cancelled || remoteRef.current?.playerId !== remotePlayerId) return
+                applySpeakerState(st)
+                if (remoteRef.current.misses >= SPEAKER_MISS_LIMIT) {
+                    leaveRemoteRef.current({ resume: false, stopSpeaker: false })
+                }
+            } catch (err) {
+                const cur = remoteRef.current
+                if (cancelled || !cur || cur.playerId !== remotePlayerId) return
+                const errors = cur.errors + 1
+                commitRemote({ ...cur, errors })
+                if (errors >= SPEAKER_ERROR_LIMIT) {
+                    setSpeakerError(speakerErrorMessage(err))
+                    leaveRemoteRef.current({ resume: false, stopSpeaker: false })
+                }
+            }
+        }
+        const start = () => { if (!timer) timer = setInterval(poll, SPEAKER_POLL_MS) }
+        const halt = () => { if (timer) clearInterval(timer); timer = null }
+        const onVisibility = () => {
+            if (document.visibilityState === 'hidden') { halt(); return }
+            poll()
+            start()
+        }
+        if (document.visibilityState !== 'hidden') start()
+        document.addEventListener('visibilitychange', onVisibility)
+        return () => {
+            cancelled = true
+            halt()
+            document.removeEventListener('visibilitychange', onVisibility)
+        }
+    }, [remotePlayerId, applySpeakerState, commitRemote])
+
+    // Move the shown position along between polls.
+    const remotePlaying = remote?.state === 'playing' && !remote?.connecting
+    useEffect(() => {
+        if (!remotePlaying) return
+        const t = setInterval(() => setRemoteTick((n) => n + 1), 1000)
+        return () => clearInterval(t)
+    }, [remotePlaying])
+
+    // Lock screen / notification follow the speaker while it has the book.
+    useEffect(() => {
+        if (!remote) return
+        setPlaybackState(remote.state === 'playing' ? 'playing' : 'paused')
+        applyPositionState({
+            duration: remote.durationS, position: remotePositionOf(remote), playbackRate: 1,
+        })
+    }, [remote])
+
     const play = useCallback(async (audiobookId, audiobook, positionMs = 0, pairedEbookIdArg = null) => {
+        // A speaker has the book: "play" the same book means resume it there;
+        // another book comes back here first.
+        if (remoteRef.current) {
+            if (remoteRef.current.audiobookId === audiobookId) {
+                if (remoteRef.current.state !== 'playing') sendRemote('resume', {}, { state: 'playing' })
+                return
+            }
+            await leaveRemoteRef.current({ resume: false, stopSpeaker: true })
+        }
         setPairedEbookId(pairedEbookIdArg)
         const audio = audioRef.current
         if (!audio) return
@@ -582,9 +843,13 @@ export function AudioPlayerProvider({ children }) {
         startCanPlayRef.current = onCanPlay
         audio.addEventListener('canplay', onCanPlay)
         audio.load()
-    }, [currentAudiobook, speed, flushPosition])
+    }, [currentAudiobook, speed, flushPosition, sendRemote])
 
     const pause = useCallback(() => {
+        if (remoteRef.current) {
+            sendRemote('pause', {}, { state: 'paused' })
+            return
+        }
         // Nothing is playing yet and the saved position is already on the
         // server; a write here could only restate it (issue #697).
         if (pendingStartRef.current !== null) return
@@ -593,7 +858,11 @@ export function AudioPlayerProvider({ children }) {
         // log a history entry and reset the 30-min continuous-playback timer.
         // An explicit user command, so it claims the format.
         flushPosition({ appendToLog: true, claimFormat: true })
-    }, [flushPosition])
+    }, [flushPosition, sendRemote])
+
+    // For the sleep timer, whose callback outlives any one render.
+    const pauseRef = useRef(pause)
+    useEffect(() => { pauseRef.current = pause }, [pause])
 
     // The one resume path in this app -- the audio element is a bare `new
     // Audio()` with no controls, and the Media Session `play` action (lock
@@ -609,6 +878,12 @@ export function AudioPlayerProvider({ children }) {
         // once the audio is ready; a press now would rewind from the empty
         // element's 0 and start at the top of the file.
         if (pendingStartRef.current !== null) return
+        if (remoteRef.current) {
+            // No resume rewind on a speaker: MA resumes where it paused.
+            if (remoteRef.current.state === 'playing') pause()
+            else sendRemote('resume', {}, { state: 'playing' })
+            return
+        }
         if (playing) {
             pause()
             return
@@ -617,7 +892,7 @@ export function AudioPlayerProvider({ children }) {
         if (!audio) return
         audio.currentTime = Math.max(audio.currentTime - RESUME_REWIND_SECONDS, 0)
         audio.play()
-    }, [playing, pause])
+    }, [playing, pause, sendRemote])
 
     // Seeks and skips are boundaries too — the position jumped, so the
     // server copy should follow promptly rather than in up to 30s — but a
@@ -631,15 +906,27 @@ export function AudioPlayerProvider({ children }) {
         applyPositionState({ duration: audio.duration, position: audio.currentTime, playbackRate: audio.playbackRate })
     }, [])
 
+    // On a speaker, seeks and skips become one `seek` command each, from the
+    // interpolated position.
+    const remoteSeek = useCallback((toSeconds) => {
+        const r = remoteRef.current
+        const max = r?.durationS > 0 ? r.durationS : Infinity
+        // Whole seconds: that is what Music Assistant seeks by.
+        const s = Math.round(Math.max(0, Math.min(toSeconds, max)))
+        sendRemote('seek', { position_s: s }, { positionS: s })
+    }, [sendRemote])
+
     const seekTo = useCallback((seconds) => {
+        if (remoteRef.current) { remoteSeek(seconds); return }
         if (audioRef.current && pendingStartRef.current === null) {
             audioRef.current.currentTime = seconds
             pushPositionState()
             scheduleFlush()
         }
-    }, [scheduleFlush, pushPositionState])
+    }, [scheduleFlush, pushPositionState, remoteSeek])
 
     const skipForward = useCallback((seconds = SKIP_SECONDS) => {
+        if (remoteRef.current) { remoteSeek(remotePositionOf(remoteRef.current) + seconds); return }
         if (audioRef.current && pendingStartRef.current === null) {
             audioRef.current.currentTime = Math.min(
                 audioRef.current.currentTime + seconds,
@@ -648,15 +935,16 @@ export function AudioPlayerProvider({ children }) {
             pushPositionState()
             scheduleFlush()
         }
-    }, [scheduleFlush, pushPositionState])
+    }, [scheduleFlush, pushPositionState, remoteSeek])
 
     const skipBackward = useCallback((seconds = SKIP_SECONDS) => {
+        if (remoteRef.current) { remoteSeek(remotePositionOf(remoteRef.current) - seconds); return }
         if (audioRef.current && pendingStartRef.current === null) {
             audioRef.current.currentTime = Math.max(audioRef.current.currentTime - seconds, 0)
             pushPositionState()
             scheduleFlush()
         }
-    }, [scheduleFlush, pushPositionState])
+    }, [scheduleFlush, pushPositionState, remoteSeek])
 
     const setSpeed = useCallback((rate) => {
         setSpeedState(rate)
@@ -679,6 +967,12 @@ export function AudioPlayerProvider({ children }) {
             // A sleep-timer stop is a session boundary like a pause: flush now
             // rather than leaving the last position to the unload keepalive.
             // The player was playing until this instant, so it claims the format.
+            // On a speaker, the speaker is what goes to sleep.
+            if (remoteRef.current) {
+                pauseRef.current()
+                setSleepMinutes(null)
+                return
+            }
             audioRef.current?.pause()
             flushRef.current({ appendToLog: true, claimFormat: true })
             setSleepMinutes(null)
@@ -686,11 +980,18 @@ export function AudioPlayerProvider({ children }) {
     }, [])
 
     const stop = useCallback(() => {
+        // On a speaker: stop it (the provider writes the final position) and
+        // tear down here without a write of our own.
+        const r = remoteRef.current
+        if (r) {
+            speakerCommand(r.playerId, 'stop', {}).catch(() => {})
+            commitRemote(null)
+        }
         if (audioRef.current) {
             // Flush before the src swap resets the clock — unless the book
             // never finished loading: nothing played, so there is no session
             // to log and no position beyond the saved one (issue #697).
-            if (pendingStartRef.current === null) {
+            if (pendingStartRef.current === null && !r) {
                 flushPosition({ appendToLog: true, claimFormat: playingRef.current })
             }
             audioRef.current.pause()
@@ -706,7 +1007,7 @@ export function AudioPlayerProvider({ children }) {
         setPlaying(false)
         setCurrentTime(0)
         setDuration(0)
-    }, [flushPosition])
+    }, [flushPosition, commitRemote])
 
     // Media Session actions (issue #62): the OS controls call the *same*
     // functions as the on-screen transport, so a lock-screen resume gets the
@@ -731,19 +1032,29 @@ export function AudioPlayerProvider({ children }) {
         })
     }, [currentAudiobook, togglePlayPause, pause, stop, seekTo, skipForward, skipBackward])
 
+    // A speaker's clock replaces the element's in everything shown.
     const value = {
         currentAudiobook,
         pairedEbookId,
-        playing,
-        currentTime,
-        duration,
+        playing: remote ? remote.state === 'playing' : playing,
+        currentTime: remote ? remotePositionOf(remote) : currentTime,
+        duration: remote?.durationS > 0 ? remote.durationS : duration,
+        remote: remote ? {
+            playerId: remote.playerId, name: remote.name, state: remote.state,
+            volume: remote.volume, connecting: remote.connecting,
+        } : null,
+        speakerError,
+        clearSpeakerError,
+        castToSpeaker,
+        returnToDevice,
+        setSpeakerVolume,
         speed,
         sleepMinutes,
         staleConflict,
         clearStaleConflict,
         playbackError,
         clearPlaybackError,
-        loading,
+        loading: loading || !!remote?.connecting,
         retryPlayback,
         play,
         pause,

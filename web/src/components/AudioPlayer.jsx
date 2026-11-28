@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react'
 import { useAudioPlayer } from '../contexts/AudioPlayerContext'
 import { getAudiobookChapters, getBookmarkLog } from '../api'
 import useCoverSrc from '../hooks/useCoverSrc'
+import SpeakerPicker from './SpeakerPicker'
 import { formatDate as formatServerDate, formatTime as formatServerTime } from '../lib/datetime'
 import { TourAnchors, TourScreens, TourEvents, useTourAnchor, useTourScreen, useTourEmit } from '../tour/anchors'
 import './AudioPlayer.css'
@@ -83,7 +84,7 @@ export function AudioPlayerView({ onClose, onSwitchToEbook }) {
 
     if (!player.currentAudiobook) return null
 
-    const { currentAudiobook, pairedEbookId, playing, currentTime, duration, speed, sleepMinutes, staleConflict, playbackError, loading } = player
+    const { currentAudiobook, pairedEbookId, playing, currentTime, duration, speed, sleepMinutes, staleConflict, playbackError, loading, remote, speakerError } = player
     const progressPercent = duration > 0 ? (currentTime / duration) * 100 : 0
 
     const currentChapter = chapters.length > 0
@@ -113,6 +114,7 @@ export function AudioPlayerView({ onClose, onSwitchToEbook }) {
                         <span style={{ fontSize: 12, marginLeft: 4 }}>Read</span>
                     </button>
                 )}
+                <SpeakerPicker />
                 <button className="btn-icon" onClick={() => setShowChapters(!showChapters)} title="Toggle chapters">
                     <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2">
                         <line x1="3" y1="6" x2="21" y2="6" /><line x1="3" y1="12" x2="21" y2="12" /><line x1="3" y1="18" x2="21" y2="18" />
@@ -171,6 +173,23 @@ export function AudioPlayerView({ onClose, onSwitchToEbook }) {
                 </div>
             )}
 
+            {/* "Play on speaker" failure (Music Assistant): a refused hand-off,
+                a lost speaker, a refused command. The text is already words. */}
+            {speakerError && (
+                <div className="alert alert-error" role="alert" style={{ margin: '8px 16px', display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <span style={{ flex: 1 }}>{speakerError}</span>
+                    <button
+                        className="btn-icon"
+                        title="Dismiss speaker message"
+                        onClick={() => player.clearSpeakerError()}
+                    >
+                        <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2">
+                            <line x1="18" y1="6" x2="6" y2="18" /><line x1="6" y1="6" x2="18" y2="18" />
+                        </svg>
+                    </button>
+                </div>
+            )}
+
             <div className="audio-player-body">
                 <div className="audio-player-main">
                     {/* Cover art */}
@@ -189,6 +208,11 @@ export function AudioPlayerView({ onClose, onSwitchToEbook }) {
                         {currentChapter && (
                             <p style={{ marginTop: 4, fontSize: 13, color: 'var(--text-muted)' }}>
                                 {currentChapter.title}
+                            </p>
+                        )}
+                        {remote && (
+                            <p className="speaker-remote-line">
+                                {remote.connecting ? `Connecting to ${remote.name}…` : `Playing on ${remote.name}`}
                             </p>
                         )}
                     </div>
@@ -243,9 +267,23 @@ export function AudioPlayerView({ onClose, onSwitchToEbook }) {
                         </button>
                     </div>
 
-                    {/* Speed + sleep */}
+                    {/* Speaker volume, while a speaker has the book */}
+                    {remote && Number.isFinite(remote.volume) && (
+                        <label className="speaker-volume">
+                            <span>Volume</span>
+                            <input
+                                type="range" min={0} max={100} step={1}
+                                aria-label="Speaker volume"
+                                value={remote.volume}
+                                disabled={remote.connecting}
+                                onChange={e => player.setSpeakerVolume(Number(e.target.value))}
+                            />
+                        </label>
+                    )}
+
+                    {/* Speed + sleep. A speaker plays at 1x: speed is this device's. */}
                     <div className="audio-secondary-controls">
-                        <div className="speed-selector">
+                        {!remote && <div className="speed-selector">
                             {SPEEDS.map(s => (
                                 <button
                                     key={s}
@@ -255,7 +293,7 @@ export function AudioPlayerView({ onClose, onSwitchToEbook }) {
                                     {s}x
                                 </button>
                             ))}
-                        </div>
+                        </div>}
                         <div style={{ position: 'relative' }}>
                             <button
                                 className={`sleep-timer-btn${sleepMinutes ? ' active' : ''}`}
@@ -356,7 +394,7 @@ export function MiniPlayer({ onExpand }) {
 
     if (!player.currentAudiobook) return null
 
-    const { currentAudiobook, playing, currentTime, duration, playbackError, loading } = player
+    const { currentAudiobook, playing, currentTime, duration, playbackError, loading, remote } = player
     const progressPercent = duration > 0 ? (currentTime / duration) * 100 : 0
 
     return (
@@ -373,7 +411,7 @@ export function MiniPlayer({ onExpand }) {
             </div>
             <div className="mini-player-info">
                 <div className="title">{currentAudiobook.title}</div>
-                <div className="author">{currentAudiobook.author}</div>
+                <div className="author">{remote ? `On ${remote.name}` : currentAudiobook.author}</div>
             </div>
             <span className="mini-player-time">{formatTime(currentTime)}</span>
             <div className="mini-player-controls" onClick={e => e.stopPropagation()}>

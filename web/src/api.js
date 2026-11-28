@@ -17,6 +17,7 @@
  *   api/settings.js       server settings, connection tests
  *   api/importSources.js  Audible, ACSM
  *   api/troubleshoot.js   library issues and repairs
+ *   api/speakers.js       "Play on speaker" through Music Assistant
  *
  * `api/http.js` holds the module-level session state — the tokens, the media
  * token cache, and the single-flight `refreshSession` (issue #143/#268). Every
@@ -46,3 +47,4 @@ export * from './api/settings';
 export * from './api/importSources';
 export * from './api/troubleshoot';
 export * from './api/nextUp';
+export * from './api/speakers';

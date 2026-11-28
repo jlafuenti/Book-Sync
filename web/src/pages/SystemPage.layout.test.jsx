@@ -138,6 +138,13 @@ describe('configuration pairs', () => {
 
         expect(pairOf('Google Books')).toBeNull()
     })
+
+    it('has a Music Assistant card for "Play on speaker"', async () => {
+        await renderPage()
+
+        expect(screen.getByText('Music Assistant', { selector: 'h3' })).toBeInTheDocument()
+        expect(pairOf('Music Assistant')).toBeNull()
+    })
 })
 
 describe('troubleshoot status badge', () => {
