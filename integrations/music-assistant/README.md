@@ -117,8 +117,9 @@ Assistant's user settings can limit each person to their own instance.
   "In progress" row, and a book finished in Tandem shows as played. This only reads from Tandem;
   it never writes a position back or marks a book as what you were last doing. A book is
   updated only when its Tandem position changed, and not when Music Assistant itself played it
-  more recently than Tandem's position was saved. A position removed in Tandem is removed from
-  Music Assistant's history too, if this copy had put it there.
+  more recently than Tandem's position was saved. Resetting a book's progress in Tandem
+  removes it from Music Assistant's history on the next copy, whether the book got there by this
+  copy or by playing it through Music Assistant.
 - Saved positions show **Music Assistant** as the device.
 
 ## Limitations

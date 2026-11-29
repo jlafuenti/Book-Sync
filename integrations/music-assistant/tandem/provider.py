@@ -66,6 +66,10 @@ SUPPORTED_FEATURES = {ProviderFeature.LIBRARY_AUDIOBOOKS, ProviderFeature.BROWSE
 # a book whose position changed.
 POSITIONS_REFRESH_S = 300
 
+# A book Music Assistant reported playing this recently (seconds) is not cleared just
+# because Tandem has no position for it: the first write may not have landed yet.
+RESET_GRACE_S = 120
+
 
 def content_type_for(file_format: str | None) -> ContentType:
     """Music Assistant's content type for a Tandem file extension."""
@@ -300,8 +304,12 @@ class TandemProvider(MusicProvider):
         Music Assistant is called only for a book whose position changed since the last
         import, and not when it has reported playing the book more recently than Tandem's
         record was taken: that report is in its playlog already, and is usually where
-        Tandem's record came from. A book whose position was removed in Tandem is marked
-        unplayed, but only if this import put it there.
+        Tandem's record came from.
+
+        A book with a playlog entry but no position in Tandem was reset there (a reset
+        deletes the record), so it is marked unplayed. Music Assistant's own playlog says
+        which books those are, which also covers books played through it rather than
+        imported, and survives a restart.
         """
         if self._import_lock.locked():
             return  # a sync and the timer met; one import is enough
@@ -322,13 +330,34 @@ class TandemProvider(MusicProvider):
             self._positions_failing = False
             for item_id, entry in entries.items():
                 await self._import_position(item_id, entry)
-            for item_id in [i for i in self._imported if i not in entries]:
-                await self._import_position(item_id, None)
+            for item_id in await self._playlog_item_ids() | set(self._imported):
+                if item_id not in entries:
+                    await self._clear_position(item_id)
 
-    async def _import_position(self, item_id: str, entry: ImportedPosition | None) -> None:
+    async def _playlog_item_ids(self) -> set[str]:
+        """The audiobooks of this instance that Music Assistant's playlog has a row for."""
+        try:
+            rows = await self.mass.music.get_playlog_provider_item_ids(
+                provider_instance_id=self.instance_id
+            )
+        except Exception as err:  # noqa: BLE001 - must never break a sync or the timer
+            self.logger.warning("Could not read the playlog: %s", type(err).__name__)
+            return set()
+        return {item_id for media_type, item_id in rows if media_type == MediaType.AUDIOBOOK}
+
+    async def _clear_position(self, item_id: str) -> None:
+        """Mark unplayed a book whose position Tandem no longer has (it was reset)."""
+        reported = self._reported_at.get(item_id)
+        if reported is not None and (datetime.now(UTC) - reported).total_seconds() < RESET_GRACE_S:
+            return  # just played here: Tandem may not have the first write yet
+        await self._import_position(item_id, None, force=True)
+
+    async def _import_position(
+        self, item_id: str, entry: ImportedPosition | None, *, force: bool = False
+    ) -> None:
         """One book's playlog update; None clears what an earlier import put there."""
         value = (entry.fully_played, entry.seconds) if entry is not None else None
-        if self._imported.get(item_id) == value:
+        if not force and self._imported.get(item_id) == value:
             return
         reported = self._reported_at.get(item_id)
         if (

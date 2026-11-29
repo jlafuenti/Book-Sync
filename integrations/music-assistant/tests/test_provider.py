@@ -33,7 +33,7 @@ from fake_tandem import API_KEY, AUDIO_BYTES, FakeTandem, book, position
 from tandem import provider as provider_module
 from tandem import setup
 from tandem.constants import CONF_API_KEY, CONF_URL, CONF_USERNAME
-from tandem.provider import TandemProvider
+from tandem.provider import RESET_GRACE_S, TandemProvider
 
 PACKAGE = Path(__file__).parent.parent / "tandem"
 STREAM_BASE = "http://198.51.100.5:8097"
@@ -83,6 +83,17 @@ class FakeMusic:
         self.audiobooks = FakeAudiobooks()
         self.calls: list[tuple[str, str, dict[str, Any]]] = []
         self.fail_with: Exception | None = None
+        # Provider item ids with a playlog row, as get_playlog_provider_item_ids returns
+        # them. Playback through Music Assistant adds rows without any call seen here.
+        self.playlog: set[str] = set()
+
+    async def get_playlog_provider_item_ids(
+        self, provider_instance_id: str, limit: int = 0, userid: str | None = None
+    ) -> list[tuple[MediaType, str]]:
+        assert provider_instance_id == INSTANCE
+        if self.fail_with is not None:
+            raise self.fail_with
+        return [(MediaType.AUDIOBOOK, item_id) for item_id in sorted(self.playlog)]
 
     async def get_library_item_by_prov_id(
         self, media_type: MediaType, item_id: str, provider_instance_id_or_domain: str
@@ -118,6 +129,7 @@ class FakeMusic:
                 },
             )
         )
+        self.playlog.add(self._prov_item_id(media_item))
         if not provider_instance_id:
             await self._forward(media_item, fully_played, seconds_played or 0, is_playing)
 
@@ -136,6 +148,7 @@ class FakeMusic:
                 {"provider_instance_id": provider_instance_id},
             )
         )
+        self.playlog.discard(self._prov_item_id(media_item))
         if not provider_instance_id:
             await self._forward(media_item, False, 0, False)
 
@@ -680,6 +693,49 @@ async def test_a_position_removed_in_tandem_is_removed_from_the_playlog(
         ("played", "2"),
         ("unplayed", "2"),
     ]
+
+
+async def test_a_reset_in_tandem_clears_a_book_played_through_music_assistant(
+    provider: TandemProvider, mass: FakeMass, tandem: FakeTandem
+) -> None:
+    # Seen on a real setup: a book played through Music Assistant (so never imported),
+    # then reset in Tandem, stayed in the "In progress" row. Music Assistant's playlog,
+    # not this provider's memory, says which books to clear, so it survives a restart.
+    await _synced(provider)
+    mass.music.playlog.add("2")
+    await provider._import_positions()
+    assert _marks(mass) == [("unplayed", "2", {"provider_instance_id": INSTANCE})]
+    await provider._import_positions()
+    assert len(_marks(mass)) == 1
+
+
+async def test_a_book_just_played_is_not_cleared_before_its_first_write_lands(
+    provider: TandemProvider, mass: FakeMass, tandem: FakeTandem
+) -> None:
+    # A new book's playlog row exists before Tandem has its first position (the write
+    # can also fail). Tandem having none is only believed once the report has aged.
+    await _synced(provider)
+    b = await provider.get_audiobook("2")
+    tandem.fail[("PUT", "/api/sync/position/{scope}/{ident}")] = 500
+    await provider.on_played(MediaType.AUDIOBOOK, "2", False, 30, b, is_playing=True)
+    mass.music.playlog.add("2")
+    await provider._import_positions()
+    assert _marks(mass) == []
+    provider._reported_at["2"] -= timedelta(seconds=RESET_GRACE_S + 1)
+    await provider._import_positions()
+    assert _marks(mass) == [("unplayed", "2", {"provider_instance_id": INSTANCE})]
+
+
+async def test_a_playlog_that_cannot_be_read_does_not_break_the_import(
+    provider: TandemProvider, mass: FakeMass, tandem: FakeTandem
+) -> None:
+    await _synced(provider)
+    mass.music.playlog.add("2")
+    mass.music.fail_with = RuntimeError("database is locked")
+    await provider._import_positions()  # must not raise
+    mass.music.fail_with = None
+    await provider._import_positions()
+    assert [kind for kind, _, _ in _marks(mass)] == ["unplayed"]
 
 
 async def test_music_assistants_newer_report_is_not_overwritten(
