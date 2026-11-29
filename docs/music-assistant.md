@@ -6,43 +6,64 @@ the speaker from the player; the speaker picks up at your saved position; when y
 the browser, it picks up where the speaker left off.
 
 Tandem's **server** does the talking. The browser never contacts Music Assistant: Music Assistant
-is plain HTTP on your LAN, the web app is HTTPS, and Music Assistant's token stays on the server.
+is plain HTTP on your LAN, the web app is HTTPS, and Music Assistant tokens stay on the server.
+
+It is **per person**. The admin decides whether the feature exists and where Music Assistant is;
+each person turns it on for themselves and connects their *own* Music Assistant account, so
+speakers are driven as that person and nobody borrows a household-wide identity.
 
 ## What it needs
 
 1. **Music Assistant 2.10 or later**, reachable from the Tandem server container.
-2. **The Tandem provider installed in Music Assistant, once per person**, each with that person's
-   own Tandem API key (web: **Account → Connected apps**; see [api.md](api.md), "API keys"). The
-   provider is what lets Music Assistant read the audiobook and its saved position, and it is what
-   writes the position back to Tandem while the speaker plays.
-3. **A long-lived Music Assistant token** for Tandem's server, created in Music Assistant under your
-   profile settings.
+2. **An admin** to make it available on the System page (below).
+3. **For each person who wants it:**
+   - their own **Music Assistant long-lived token**, created in Music Assistant under their
+     profile, connected on Tandem's Account page; and
+   - **the Tandem provider installed in Music Assistant** with their own Tandem API key (web:
+     **Account → Connected apps**; see [api.md](api.md), "API keys"). The provider is what lets
+     Music Assistant read the audiobook and its saved position, and it is what writes the position
+     back to Tandem while the speaker plays.
 
-The feature is off until an admin configures it. Nothing contacts Music Assistant before then.
+The feature is off until an admin enables it, and then off for each person until they turn it on.
+Nothing contacts Music Assistant before then.
 
 ## Setting it up
 
-On the **System** page (admin), open **Music Assistant**:
+**Admin, once** — on the **System** page, open **Music Assistant**:
 
 - **Enable Play on speaker.**
 - **Music Assistant URL** — as the Tandem server reaches it: a Docker service name such as
-  `http://music-assistant:8095`, or a LAN address. Private addresses are expected and allowed here
-  (the field is admin-only); loopback and link-local addresses are refused, and redirects are not
-  followed.
-- **Music Assistant token** — the long-lived token. It is stored encrypted, shown afterwards as
-  `********`, and saving the mask leaves it unchanged.
-- **Test Connection** reports Music Assistant's version, how many players it has and how many
-  Tandem providers are installed. "No Tandem provider yet" means step 2 above is still to do.
+  `http://music-assistant:8095`, or a LAN address. Private addresses are expected and allowed here,
+  and only here: the server reaches this address with private ranges allowed, which is sound only
+  because an admin chose it, so no per-person setting can change it. Loopback and link-local
+  addresses are refused, and redirects are not followed.
+- **Test address** checks that Music Assistant answers at that address (`/info`) and shows its
+  version. No token is involved.
 
-Once saved, every signed-in account except the demo account sees a speaker button in the full
-player.
+There is no admin token. A Music Assistant token saved by an earlier build of this feature is
+ignored and deleted the next time the System settings are saved; it is not handed to anyone.
+
+**Each person** — on the **Account** page, under **Speakers** (shown once the admin has enabled
+it; never for the demo account):
+
+1. Turn on **Play on speaker**. It is off by default, and turning it off later keeps the token, so
+   turning it back on is one click.
+2. In Music Assistant, open your profile and create a long-lived token. Paste it into **Music
+   Assistant token** and press **Connect**. Tandem checks it against Music Assistant first and
+   says how many players and Tandem providers it can see, and whether one of them can be tied to
+   your account yet (see below). A refused token is not saved. The token is stored encrypted and
+   never shown again; **Disconnect** removes it, and deleting your account removes it too.
+3. Make sure your own Tandem provider is set up in Music Assistant with your own API key.
+
+The speaker button appears in the full player once all three hold: the admin enabled it, you
+turned it on, and you connected a token.
 
 ## Which provider plays a person's book
 
 A Tandem provider instance in Music Assistant holds **one** person's API key and writes positions
 to **that** person's account. If Alice's request were played through Bob's instance, Bob's bookmark
-would move. So the server works out which instance is the requesting person's and refuses rather
-than guesses:
+would move. So the server works out which instance is the requesting person's, from the providers
+*that person's* Music Assistant token can see, and refuses rather than guesses:
 
 1. An instance whose name ends in `[username]` (case-insensitive) — Music Assistant names
    instances `Tandem [<username>]` when a household has several. **Name each person's instance
@@ -79,10 +100,12 @@ than guesses:
 
 | Message code | Means |
 |---|---|
-| `speakers_not_configured` | Not enabled, or no URL or token saved. |
+| `speakers_not_configured` | The admin has not enabled it or saved an address. |
+| `speaker_disabled` | You have Play on speaker switched off on your Account page. |
+| `speaker_not_connected` | You have not connected a Music Assistant token, or removed it. |
 | `speaker_url_rejected` | The saved URL resolves to an address the server refuses (loopback, link-local). |
 | `speaker_unreachable` | Music Assistant did not answer (`502`), or not in time (`504`). |
-| `speaker_auth_failed` | Music Assistant refused the token. Make a new long-lived one. |
+| `speaker_auth_failed` | Music Assistant refused your token. Make a new long-lived one and connect it again. |
 | `speaker_error` | Music Assistant answered with an error, a redirect, or something that is not JSON. |
 | `speaker_provider_missing` | Music Assistant has no Tandem provider at all. |
 | `speaker_provider_unavailable` | The person's Tandem provider is loaded but not available. |
