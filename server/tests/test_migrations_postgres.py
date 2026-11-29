@@ -19,7 +19,7 @@ SQLite job), because the migrations use Postgres-only DDL (JSONB, native enums).
 import os
 
 import pytest
-from sqlalchemy import create_engine, insert, inspect, text
+from sqlalchemy import create_engine, inspect, text
 
 pytestmark = pytest.mark.skipif(
     os.environ.get("RUN_PG_TESTS") != "1",
@@ -660,6 +660,33 @@ def test_no_column_is_nullable_that_the_models_declare_not_null():
     assert drift == [], f"nullable in the database, NOT NULL in the models: {drift}"
 
 
+def _raw_user_id(session, created_at, username="reader"):
+    """Insert one user by raw SQL at whatever revision the DB is on; return its id.
+
+    The same reason as `_raw_book_id`: a Core `insert(User.__table__)` applies
+    every column that has a Python-side default, so it names columns a later
+    revision adds (`speakers_enabled`, migration 0038) that do not exist yet.
+    This names only the columns the table has right now, with the model's own
+    scalar defaults for the ones a revision made NOT NULL.
+    """
+    from models.user import User
+
+    existing = {c["name"] for c in inspect(session.connection()).get_columns("users")}
+    values = {
+        "username": username, "email": f"{username}@example.com", "hashed_password": "x",
+        "is_admin": False, "is_active": True, "created_at": created_at,
+    }
+    for col in User.__table__.c:
+        default = col.default
+        if col.name in existing and col.name not in values and default is not None and default.is_scalar:
+            values[col.name] = default.arg
+    names = ", ".join(values)
+    params = ", ".join(f":{n}" for n in values)
+    return session.execute(
+        text(f"INSERT INTO users ({names}) VALUES ({params}) RETURNING id"), values,
+    ).scalar_one()
+
+
 def _raw_book_id(session, table, title, filename, file_path, fmt):
     """Insert one ebook/audiobook row by raw SQL and return its id.
 
@@ -704,15 +731,9 @@ def test_0024_backfills_a_null_captured_at_from_updated_at():
     command.upgrade(cfg, "0023_audio_fingerprint")
 
     with Session(engine) as session:
-        # Core insert naming only the columns that exist at this revision: a
-        # `User(...)` ORM insert names every mapped column, including ones a
-        # later revision adds (e.g. `web_tour_offered_at`, issue #598).
-        user_id = session.execute(
-            insert(User.__table__)
-            .values(username="reader", email="reader@example.com", hashed_password="x",
-                    is_admin=False, is_active=True, created_at=datetime(2026, 1, 1))
-            .returning(User.__table__.c.id)
-        ).scalar_one()
+        # Raw insert naming only the columns that exist at this revision. See
+        # `_raw_user_id`.
+        user_id = _raw_user_id(session, datetime(2026, 1, 1))
         pair_ids = []
         for n in range(2):
             # Raw insert: the DB is still at 0023 here. See `_raw_book_id`.
@@ -767,15 +788,9 @@ def test_0026_moves_an_orphaned_position_onto_its_pair():
     command.upgrade(cfg, "0025_book_pairs_one_to_one")
 
     with Session(engine) as session:
-        # Core insert naming only the columns that exist at this revision: a
-        # `User(...)` ORM insert names every mapped column, including ones a
-        # later revision adds (e.g. `web_tour_offered_at`, issue #598).
-        user_id = session.execute(
-            insert(User.__table__)
-            .values(username="reader", email="reader@example.com", hashed_password="x",
-                    is_admin=False, is_active=True, created_at=datetime(2026, 1, 1))
-            .returning(User.__table__.c.id)
-        ).scalar_one()
+        # Raw insert naming only the columns that exist at this revision. See
+        # `_raw_user_id`.
+        user_id = _raw_user_id(session, datetime(2026, 1, 1))
         # Raw insert: the DB is still at 0025 here. See `_raw_book_id`.
         eb_id = _raw_book_id(session, "ebooks", "E", "e.epub", "/x/e720.epub", "epub")
         ab_id = _raw_book_id(session, "audiobooks", "A", "a.m4b", "/x/a720.m4b", "m4b")
@@ -838,15 +853,9 @@ def test_0027_moves_a_false_capture_date_back():
     command.upgrade(cfg, "0026_fold_orphan_positions")
 
     with Session(engine) as session:
-        # Core insert naming only the columns that exist at this revision: a
-        # `User(...)` ORM insert names every mapped column, including ones a
-        # later revision adds (e.g. `web_tour_offered_at`, issue #598).
-        user_id = session.execute(
-            insert(User.__table__)
-            .values(username="reader", email="reader@example.com", hashed_password="x",
-                    is_admin=False, is_active=True, created_at=signed_up)
-            .returning(User.__table__.c.id)
-        ).scalar_one()
+        # Raw insert naming only the columns that exist at this revision. See
+        # `_raw_user_id`.
+        user_id = _raw_user_id(session, signed_up)
         ids = []
         for n, device in enumerate((None, "phone")):
             # Raw insert: the DB is still at 0026 here. See `_raw_book_id`.

@@ -15,6 +15,7 @@ or if a link here points at a file that does not exist.
 | [transcription.md](transcription.md) | Provider modes, queue behavior, off-hours window, what affects runtime |
 | [android.md](android.md) | Building the app, pointing it at your server, downloads/offline, Android Auto |
 | [web-pwa.md](web-pwa.md) | Web app as a PWA: lock-screen controls, home-screen install, service-worker caching policy |
+| [music-assistant.md](music-assistant.md) | Play on Music Assistant speakers: handing the web player's audiobook to a Music Assistant speaker, setup and error codes |
 
 ## Running it
 

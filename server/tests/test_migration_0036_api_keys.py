@@ -61,9 +61,10 @@ def test_upgrade_creates_table_and_indexes_then_downgrade_drops_them():
 
 def test_model_matches_migration():
     cols = {c.name: c for c in ApiKey.__table__.columns}
-    assert set(cols) == _COLUMNS
+    # `client_id` arrives in 0037 (test_migration_0037_api_key_client_id.py).
+    assert set(cols) == _COLUMNS | {"client_id"}
     nullable = {n for n, c in cols.items() if c.nullable}
-    assert nullable == {"last_used_at", "revoked_at", "expires_at"}
+    assert nullable == {"last_used_at", "revoked_at", "expires_at", "client_id"}
     assert cols["key_hash"].unique and cols["key_hash"].index
     assert cols["key_hash"].type.length == 64
     assert cols["key_prefix"].type.length == 16

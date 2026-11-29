@@ -201,10 +201,13 @@ A route below your role answers `403 {"detail": "Requires <role> role or higher"
 Two role-scoped responses are worth knowing about because they are not simply allow/deny:
 
 - **`GET /api/settings/`** returns the full configuration to an admin, and to everyone else only
-  `{"abs_enabled": bool, "hardcover_configured": bool, "registration_mode": str}` — the facts the
+  `{"abs_enabled": bool, "hardcover_configured": bool, "music_assistant_configured": bool,
+  "registration_mode": str}` — the facts the
   reader UI actually needs. `registration_mode` is there because the login screens need it; it is
   also readable without any token at `GET /api/auth/registration`. Secrets are masked as `"********"` in the admin payload and never appear in the trimmed
-  one; `hardcover_configured` is a derived boolean, not the token (issue #263).
+  one; `hardcover_configured` is a derived boolean, not the token (issue #263), and
+  `music_assistant_configured` means only that an admin enabled Play on Music Assistant speakers
+  and saved an address (whether *this* person connected is `GET /api/speakers/connection`).
 - **Positions** are always scoped to the calling user. There is no route that reads another user's
   position.
 
@@ -220,6 +223,7 @@ Two role-scoped responses are worth knowing about because they are not simply al
 | `/api/files` | Cover images, ebook and audiobook bytes, sync maps | media token or `user` |
 | `/api/transcription` | Queue, status, transcript text, realignment | `user` to read, `editor` to queue/cancel, `admin` for the rest |
 | `/api/settings` | System settings, connection tests | `admin` to write; trimmed read for everyone else |
+| `/api/speakers` | Play on a Music Assistant speaker: your own connection, list, play, state, transport | `user`, not `demo`, never an API key |
 | `/api/import` | Audible and ACSM import sources | `admin` |
 | `/api/troubleshoot` | Library scans, repairs, bulk fixes | `editor` (a couple of reads at `user`) |
 | `/api/stats` | Disk usage, backups, restore | `admin`, and `superadmin` for the destructive backup routes |
@@ -227,6 +231,69 @@ Two role-scoped responses are worth knowing about because they are not simply al
 Position and bookmark writes all go through `PUT /api/sync/position/{scope}/{ident}` — there is no
 other write path, and the rules are non-obvious. **Read
 [position-sync-contract.md](position-sync-contract.md) before touching them.**
+
+## Speakers (Music Assistant)
+
+The web player's "Play on Music Assistant speakers" ([music-assistant.md](music-assistant.md)). The server talks to
+Music Assistant; a client never does. Every route needs a signed-in session: the `demo` account is
+refused (`403 demo_account_locked`) and an API key is refused (`403 api_key_scope`) — none is on
+the key allow-list, deliberately. Every call to Music Assistant uses **the caller's own** Music
+Assistant token with the admin's address; no route here takes an address.
+
+- `GET /api/speakers/connection` → `{"available": bool, "enabled": bool, "connected": bool}`:
+  the admin enabled it and saved an address; the caller switched it on (off by default); the caller
+  has a token on file. Reads the database only, never Music Assistant. The token is never returned.
+- `PUT /api/speakers/connection` `{"token": "<Music Assistant long-lived token>"}` → checks the
+  token against Music Assistant (`/info`, then `players/all` and `providers` with it) and stores it
+  encrypted; answers the status above plus `{"server_version", "player_count",
+  "tandem_provider_count", "linked": bool, "link_code"}`, where `link_code` is the code play would
+  refuse with (`speaker_account_not_linked`, `speaker_provider_missing`,
+  `speaker_provider_unavailable`) or `null`. A refused or unreachable token is `400` with a
+  readable reason and nothing stored (a token already on file is kept). `409
+  speakers_not_configured` / `speaker_url_rejected` when the admin side is missing or refused.
+  Does not switch the feature on. Any field other than `token` is `422`.
+- `POST /api/speakers/connection/check` (no body) → the same answer as `PUT`, from the same check
+  run with the token the caller **already has on file**, so "Check connection" needs no pasting.
+  Stores nothing. `409 speakers_not_configured` / `speaker_disabled` / `speaker_not_connected` /
+  `speaker_url_rejected` as for the speaker routes below; a stored token Music Assistant now refuses,
+  or a Music Assistant that does not answer, is `400` with the same readable reasons as `PUT` (the
+  token stays on file).
+- `PATCH /api/speakers/connection` `{"enabled": bool}` → the status. Switching off keeps the token;
+  switching on needs none.
+- `DELETE /api/speakers/connection` → the status, with `connected: false`. Idempotent; leaves the
+  switch alone. Deleting the account also deletes the token.
+
+- `GET /api/speakers` → `{"configured": bool, "players": [{"id", "name", "available", "state",
+  "volume", "kind"}]}`. Not configured, switched off or not connected is a `200` with `configured:
+  false`, no players and no Music Assistant call. A player
+  synced into a group is left out, so the group shows once.
+- `POST /api/speakers/{player_id}/play` `{"audiobook_id": 7}` → the speaker state below. Replaces
+  whatever the speaker plays; Music Assistant resumes at the server's saved position, so save first.
+  `404 Audiobook not found` comes before any Music Assistant call.
+- `GET /api/speakers/{player_id}/state` → `{"state", "position_s", "position_updated_at",
+  "duration_s", "audiobook_id", "title", "volume"}`. `audiobook_id`, the position and the title are
+  set only while the speaker plays a Tandem audiobook through the caller's own provider instance;
+  otherwise they are `null`. `position_updated_at` is Music Assistant's Unix time for the sample.
+- `POST /api/speakers/{player_id}/command` `{"action": "pause" | "resume" | "stop" | "seek" |
+  "volume", "position_s": 90, "volume": 40}` → the speaker state. `seek` needs `position_s` (≥ 0,
+  whole seconds are sent), `volume` needs `volume` (0–100); otherwise `422`. Refused with `409
+  speaker_not_playing_yours` unless the speaker is playing the caller's book.
+
+These routes write **no position**: the Tandem provider inside Music Assistant does, as
+`music-assistant:<instance id>`.
+
+Failures carry a stable `detail` code, never a `500`: `409` for `speakers_not_configured`,
+`speaker_disabled` (the caller switched it off), `speaker_not_connected` (no token of the caller's),
+`speaker_url_rejected`, `speaker_provider_missing`, `speaker_provider_unavailable`,
+`speaker_account_not_linked`, `speaker_unavailable` and `speaker_not_playing_yours`; `404
+speaker_not_found`; `502` for `speaker_unreachable`, `speaker_auth_failed` and `speaker_error`; `504
+speaker_unreachable` when Music Assistant does not answer in time.
+
+The admin side is two settings: `music_assistant_enabled` and `music_assistant_url` (there is no
+admin token; a `music_assistant_token` sent to `PUT /api/settings/` is ignored, and a token left
+from an earlier build is deleted on the next save). `POST /api/settings/test-music-assistant`
+`{"url"}` (admin) checks the address only: it answers `{"success", "server_version",
+"schema_version"}` when `/info` answers like Music Assistant, or `400` with a reason.
 
 ## Error shapes
 

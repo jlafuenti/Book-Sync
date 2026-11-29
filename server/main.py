@@ -33,6 +33,7 @@ from services import backup_service
 from services.cache import TTLValue
 from services.credentials import validate_startup as validate_credential_keys
 from routers import auth, library, sync, files, transcription, stats, chapters, match, users, troubleshoot, next_up
+from routers import speakers
 from routers import settings as settings_router
 from routers import import_sources as import_sources_router
 
@@ -231,6 +232,7 @@ app.include_router(files.router)
 app.include_router(transcription.router)
 app.include_router(stats.router)
 app.include_router(settings_router.router)
+app.include_router(speakers.router)
 app.include_router(import_sources_router.router)
 app.include_router(troubleshoot.router)
 app.include_router(chapters.router, prefix="/api/library")

@@ -21,7 +21,7 @@ The demo server at `demo.tandembook.com` has a single shared, read-only account 
 
 ## What is kept, and for how long
 
-While an account exists, the server stores the account itself, reading positions and bookmarks, and for administrators an audit log of sign-ins and administrative actions. Deleting the account removes the first two immediately. Audit rows are retained for the period the operator has configured and are then removed automatically.
+While an account exists, the server stores the account itself (including any API keys and, if you connected one for "Play on Music Assistant speakers", your Music Assistant token), reading positions and bookmarks, and for administrators an audit log of sign-ins and administrative actions. Deleting the account removes the first two immediately, the Music Assistant token included. Audit rows are retained for the period the operator has configured and are then removed automatically.
 
 Nothing is retained anywhere else: the app sends no analytics, and there is no developer-side copy of a server's data. The one exception is the dictionary lookup described in the [privacy policy](privacy.md), which sends only the word you look up and stores nothing.
 

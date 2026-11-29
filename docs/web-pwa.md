@@ -22,6 +22,10 @@ so it opens instantly. There is no iOS app, so for an iPhone this *is* the app.
   immediately on seek/skip/speed change, so the lock-screen scrubber tracks.
 - **Playback state** — `playing`/`paused` mirror the element; `stop()` clears
   the whole session so the OS drops the controls.
+- **On a speaker** ([music-assistant.md](music-assistant.md)) — the metadata
+  stays the book's, playback and position state follow the speaker's polled
+  state, and the actions drive the speaker. A reload ends speaker mode in the
+  browser; the speaker keeps playing.
 
 All of it feature-detects: without `navigator.mediaSession` the helpers are
 no-ops.

@@ -6,7 +6,7 @@ The sync engine automatically converts between ebook and audio positions.
 
 from typing import List
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from sqlalchemy import select, delete, or_
@@ -28,7 +28,7 @@ from services.position_service import (
     PositionScopeError, apply_position, latest_progress_row, list_positions,
     read_position, resolve_scope, resolve_write_scope, to_response_dict,
 )
-from routers.auth import get_current_user
+from routers.auth import get_current_user, note_api_key_client
 
 router = APIRouter(prefix="/api/sync", tags=["sync"])
 
@@ -455,6 +455,7 @@ async def get_position(
     responses={409: {"model": PositionResponse}},
 )
 async def put_position(
+    request: Request,
     scope: PositionScope,
     ident: int,
     update: PositionUpdate,
@@ -475,6 +476,9 @@ async def put_position(
         raise HTTPException(status_code=404, detail=str(exc))
 
     record, accepted = await apply_position(db, current_user.id, ref, update)
+    # A headless client's key remembers which client it is, accepted or not:
+    # a refused stale write still proved who holds the key.
+    await note_api_key_client(request, db, update.device_id)
     payload = PositionResponse.model_validate(to_response_dict(record, ref))
     if not accepted:
         return JSONResponse(status_code=409, content=jsonable_encoder(payload))

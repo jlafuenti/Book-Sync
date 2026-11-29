@@ -14,6 +14,7 @@ import WordTimingCard from '../components/WordTimingCard'
 import UpdateCheckBanner from '../components/UpdateCheckBanner'
 import UpdateCheckSettings from '../components/UpdateCheckSettings'
 import GoogleBooksSettings from '../components/GoogleBooksSettings'
+import MusicAssistantSettings from '../components/MusicAssistantSettings'
 import useIsMobile from '../hooks/useIsMobile'
 import { summarizeTroubleshoot } from '../lib/troubleshootSummary'
 import { TourAnchors, TourScreens, useTourAnchor, useTourScreen } from '../tour/anchors'
@@ -1371,6 +1372,15 @@ function SystemPage() {
                             <GoogleBooksSettings />
                         </CollapsibleCard>
                     </div>
+
+                    {/* ── Section: Music Assistant, for "Play on speaker" (admin only) ── */}
+                    {canAdmin && (
+                        <div style={{ marginBottom: 24 }}>
+                            <CollapsibleCard title="Music Assistant">
+                                <MusicAssistantSettings />
+                            </CollapsibleCard>
+                        </div>
+                    )}
 
                     {/* ── Section: Backups (admin only) — collapsed by default ── */}
                     {canAdmin && (

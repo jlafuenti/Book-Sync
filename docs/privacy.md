@@ -46,6 +46,11 @@ HTTP host on your own network):
   device id, when it signed in and when it was last used — that is what makes signing out
   on one device leave your other devices signed in. The row holds no password and no
   usable copy of any token.
+- **Your Music Assistant token, only if you connect one.** If your server offers "Play on
+  speaker" and you connect your own Music Assistant account on the web Account page, the
+  server stores that token encrypted, uses it only to talk to the Music Assistant your
+  operator configured, and never sends it back to any device. Disconnecting removes it, and
+  so does deleting your account.
 
 Your server keeps a security **audit log** of events like sign-ins and password changes,
 and those rows include the **IP address** the request came from. How long they are kept

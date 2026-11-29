@@ -38,6 +38,29 @@ operator must do by hand rather than read about afterwards.
 - A Music Assistant provider (#966), in `integrations/music-assistant/`: lists your Tandem
   audiobooks in Music Assistant, streams them, resumes at your Tandem position and saves progress
   back, using an API key. Installed by mounting it into a Docker Music Assistant; see its README.
+- Play on Music Assistant speakers: the web player can hand its audiobook to a Music Assistant
+  speaker and take it back. An admin makes it available on the System page with Music Assistant's
+  address (`music_assistant_enabled`, `music_assistant_url`; **Test address** checks that `/info`
+  answers, `POST /api/settings/test-music-assistant`). There is no shared token: each person turns
+  it on for themselves on the Account page (Music Assistant speakers → Play on Music Assistant
+  speakers, off by default for every account, `users.speakers_enabled`, migration 0038) and connects
+  their own Music Assistant long-lived token, which the server checks against Music Assistant before
+  storing it encrypted and never sends back (`GET`/`PUT`/`PATCH`/`DELETE /api/speakers/connection`);
+  **Check connection** runs the same check again with the token on file and stores nothing (`POST
+  /api/speakers/connection/check`). Turning it off keeps the token; deleting an account deletes it.
+  The server does the talking, through `GET /api/speakers`, `POST /api/speakers/{player_id}/play`,
+  `GET /api/speakers/{player_id}/state` and `POST /api/speakers/{player_id}/command`, always with
+  the requesting person's token; switched off is `speaker_disabled` and no token is
+  `speaker_not_connected`. Each person also needs the Tandem provider installed in Music Assistant
+  with their own API key, and the server refuses (`speaker_account_not_linked`) rather than play
+  through someone else's. A provider is tied to a person by its name, `Tandem` followed by their
+  username (`Tandem alice`, or with brackets, parentheses, a dash or a colon; any case, the whole
+  username), or else, while it keeps the default name `Tandem`, by having already saved a position
+  with their key; any other name disables that fallback. A key now remembers the client that last
+  wrote a position with it (`api_keys.client_id`, migration 0037), which is how the server knows
+  whose provider is whose. While a speaker plays, the browser writes no position: the provider does.
+  Not offered to the demo account or to API keys. The speaker button shows only when the feature is
+  available, switched on and connected. See `docs/music-assistant.md`.
 
 ### Changed
 
@@ -153,6 +176,9 @@ operator must do by hand rather than read about afterwards.
   migration: `role` is already a free-text column. Android builds older than this release do not
   know the role and treat it as unknown, which hides the editor controls a `user` would not see
   anyway; they still show the account controls, which the server now refuses.
+- Migrations 0037 (`api_keys.client_id`) and 0038 (`users.speakers_enabled`, off for every existing
+  account) run on start. Play on Music Assistant speakers stays hidden for everyone until an admin
+  enables it and each person turns it on and connects their own Music Assistant token.
 - Migration 0036 adds `api_keys`; it runs on start.
 - Migration 0035 adds `next_up_dismissals`; it runs on start.
 - Migration `0034_series_entries` runs when the server starts: it moves each book's series into

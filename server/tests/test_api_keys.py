@@ -775,3 +775,66 @@ async def test_a_key_dies_when_its_account_becomes_the_demo_account(c, make_user
     for path in ("/api/auth/me", "/api/library/audiobooks", f"/api/files/audiobook/{book.id}"):
         r = await c.get(path, headers=_key(made["key"]))
         assert r.status_code == 401, path
+
+
+# --- which client a key is used by (Play on speaker) -----------------------
+
+async def _put_position(c, headers, audiobook_id, device_id, ms=1000):
+    from datetime import datetime, timezone
+    return await c.put(f"/api/sync/position/audiobook/{audiobook_id}", headers=headers, json={
+        "audio_position_ms": ms, "device_id": device_id, "device_name": "Music Assistant",
+        "captured_at": datetime.now(timezone.utc).isoformat(),
+    })
+
+
+async def test_a_key_write_records_the_client_that_used_the_key(c, make_user, auth_header, db):
+    """The Music Assistant provider names itself `music-assistant:<instance>`
+    on every write. Remembering that on the key is what later tells the server
+    whose provider instance it is, after other devices have written."""
+    from models.api_key import ApiKey
+
+    user = await make_user(username="ma_writer")
+    made = await _create(c, user, auth_header)
+    pair = await make_book_pair(db)
+
+    r = await _put_position(c, _key(made["key"]), pair.audiobook_id, "music-assistant:tandem--abc")
+    assert r.status_code == 200
+
+    db.expire_all()
+    row = (await db.execute(select(ApiKey).where(ApiKey.id == made["id"]))).scalar_one()
+    assert row.client_id == "music-assistant:tandem--abc"
+
+
+async def test_a_refused_stale_key_write_still_records_the_client(c, make_user, auth_header, db):
+    from models.api_key import ApiKey
+
+    user = await make_user(username="ma_stale")
+    made = await _create(c, user, auth_header)
+    pair = await make_book_pair(db)
+    # The browser is further along and wrote later.
+    newer = await _put_position(c, auth_header(user), pair.audiobook_id, "web-device", ms=90_000)
+    assert newer.status_code == 200
+    from datetime import datetime, timedelta, timezone
+    stale = await c.put(f"/api/sync/position/audiobook/{pair.audiobook_id}", headers=_key(made["key"]), json={
+        "audio_position_ms": 1000, "device_id": "music-assistant:tandem--abc",
+        "captured_at": (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat(),
+    })
+    assert stale.status_code == 409
+
+    db.expire_all()
+    row = (await db.execute(select(ApiKey).where(ApiKey.id == made["id"]))).scalar_one()
+    assert row.client_id == "music-assistant:tandem--abc"
+
+
+async def test_a_session_write_records_no_client_on_any_key(c, make_user, auth_header, db):
+    from models.api_key import ApiKey
+
+    user = await make_user(username="ma_session")
+    made = await _create(c, user, auth_header)
+    pair = await make_book_pair(db)
+    r = await _put_position(c, auth_header(user), pair.audiobook_id, "music-assistant:forged")
+    assert r.status_code == 200
+
+    db.expire_all()
+    row = (await db.execute(select(ApiKey).where(ApiKey.id == made["id"]))).scalar_one()
+    assert row.client_id is None

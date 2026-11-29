@@ -39,6 +39,7 @@ from rate_limit import (
     registration_attempts,
 )
 from services import invites as invite_service
+from services import music_assistant
 from services import registration
 from utils import utcnow
 
@@ -371,6 +372,22 @@ def api_key_may_reach(request: Request) -> bool:
         and regex.match(path) is not None
         for allowed_method, template, regex in _API_KEY_ALLOWED_PATTERNS
     )
+
+
+async def note_api_key_client(request: Request, db: AsyncSession, device_id: Optional[str]) -> None:
+    """Remember the `device_id` a key-authenticated position write named.
+
+    No-op for a session (JWT) request: only a write that proved it holds the
+    key may say which client the key is used by, so a signed-in browser cannot
+    plant an id on a key. Flush only -- `get_db` commits with the request.
+    """
+    key_id = getattr(request.state, "api_key_id", None)
+    if key_id is None or not device_id:
+        return
+    row = (await db.execute(select(ApiKey).where(ApiKey.id == key_id))).scalar_one_or_none()
+    if row is not None and row.client_id != device_id:
+        row.client_id = device_id[:200]
+        await db.flush()
 
 
 async def authenticate_api_key(request: Request, db: AsyncSession, key: str) -> User:
@@ -1413,6 +1430,9 @@ async def delete_me(
         ip_address=get_client_ip(request),
     )
 
+    # The person's own Music Assistant token lives in the credential store,
+    # keyed by user id, with no FK to cascade from: delete it by hand.
+    await music_assistant.forget_token(db, user_id)
     await db.delete(current_user)
     await db.flush()
 
