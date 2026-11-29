@@ -17,6 +17,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,6 +36,8 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.OpenInBrowser
 import com.booksync.player.castAddressLine
 import com.booksync.player.castFallbackLine
+import com.booksync.player.speaker.speakerConnectionFacts
+import com.booksync.player.speaker.speakerLinkWarning
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.focus.onFocusChanged
@@ -53,6 +56,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -125,9 +129,10 @@ fun AccountScreen(
     onClearAllDownloads: () -> Unit = {},
     onReplayTour: () -> Unit = {},
     viewModel: AccountViewModel = hiltViewModel(),
+    speakerViewModel: SpeakerConnectionViewModel = hiltViewModel(),
 ) {
     val colors = Tandem.colors
-    val autoCleanupEbooks     by viewModel.autoCleanupEbooks.collectAsState()
+    val autoCleanupEbooks    by viewModel.autoCleanupEbooks.collectAsState()
     val autoCleanupAudiobooks by viewModel.autoCleanupAudiobooks.collectAsState()
     val syncMapWithEbook      by viewModel.syncMapWithEbook.collectAsState()
     val syncMapWifiOnly       by viewModel.syncMapWifiOnly.collectAsState()
@@ -144,6 +149,13 @@ fun AccountScreen(
     // Issue #963: the shared demo account cannot change itself; the server
     // refuses it, so the controls are not offered.
     val canChangeAccount = canChangeOwnAccount(user?.role)
+
+    val speakerModel = speakerViewModel.model
+    val speakerUi by speakerModel.state.collectAsState()
+    LaunchedEffect(user?.role, user != null) {
+        val known = user ?: return@LaunchedEffect
+        speakerModel.load(isDemo = !canChangeOwnAccount(known.role))
+    }
     var showChangePassword     by remember { mutableStateOf(false) }
     var confirmLogout          by remember { mutableStateOf(false) }
     var confirmLogoutAll       by remember { mutableStateOf(false) }
@@ -582,6 +594,23 @@ fun AccountScreen(
                 }
             }
 
+            // Issue #966: only once an admin has made it available, never for
+            // the demo account (not even asked), and only after the user is
+            // known, so a demo visitor is never mistaken for an ordinary one.
+            // After Help, not beside Casting: this section comes and goes, and
+            // the walkthrough scrolls to the sections above by fixed index
+            // (accountSectionIndex), which an item before them would shift.
+            if (speakerUi.visible) {
+                item { SectionTitle("Music Assistant speakers") }
+                item {
+                    SpeakerConnectionCard(
+                        ui = speakerUi,
+                        username = user?.username,
+                        model = speakerModel,
+                    )
+                }
+            }
+
             // Shortcut into the browser-based version of Book Sync, for uploads /
             // admin operations that aren't surfaced in the Android client yet.
             item {
@@ -756,6 +785,119 @@ private fun CastSettingsCard(viewModel: CastSettingsViewModel = hiltViewModel())
             color = colors.textMuted,
             fontSize = 12.sp,
         )
+    }
+}
+
+/**
+ * "Play on Music Assistant speakers" (issue #966), mirroring the web's
+ * `SpeakerConnection.jsx`: this person's switch first, and the token controls
+ * once it is on.
+ *
+ * The token lives only in this composition: `remember`, never
+ * `rememberSaveable`, so it is not written into saved instance state, and it is
+ * cleared as soon as the server accepts it. The server never sends it back,
+ * so the field always starts empty.
+ */
+@Composable
+private fun SpeakerConnectionCard(
+    ui: SpeakerConnectionUi,
+    username: String?,
+    model: SpeakerConnectionModel,
+) {
+    val colors = Tandem.colors
+    val status = ui.status ?: return
+    var token by remember { mutableStateOf("") }
+    val focusManager = LocalFocusManager.current
+
+    fun connect() {
+        focusManager.clearFocus()
+        model.connect(token) { token = "" }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(Tandem.shapes.card)
+            .background(colors.bgCard),
+    ) {
+        ToggleRow(
+            title = "Play on Music Assistant speakers",
+            description = "Hand the audiobook you are listening to over to a speaker that Music " +
+                "Assistant plays to, from the full player.",
+            checked = status.enabled,
+            onCheckedChange = { if (!ui.busy) model.setEnabled(it) },
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            ui.error?.let { Text(it, color = colors.statusError, fontSize = 13.sp) }
+            if (!ui.showTokenControls) return@Column
+
+            Text(
+                "Music Assistant: " + if (status.connected) "Connected" else "Not connected",
+                color = colors.textPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            ui.result?.let { result ->
+                Text(speakerConnectionFacts(result), color = colors.statusSuccess, fontSize = 13.sp)
+                speakerLinkWarning(result, username)?.let { warning ->
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            warning.title,
+                            color = colors.statusWarning,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        warning.body?.let { Text(it, color = colors.textPrimary, fontSize = 12.sp) }
+                        Text(warning.where, color = colors.textSecondary, fontSize = 12.sp)
+                    }
+                }
+            }
+            OutlinedTextField(
+                value = token,
+                onValueChange = { token = it },
+                label = { Text("Music Assistant token") },
+                placeholder = if (status.connected) {
+                    { Text("Paste a new token to replace it") }
+                } else {
+                    null
+                },
+                singleLine = true,
+                enabled = !ui.busy,
+                visualTransformation = PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Password,
+                    autoCorrectEnabled = false,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(onDone = { connect() }),
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                "In Music Assistant, open your profile and create a long-lived token, then paste " +
+                    "it here. Music Assistant also needs the Tandem provider set up with an API key " +
+                    "of yours, from Connected apps on your Account page on the web.",
+                color = colors.textMuted,
+                fontSize = 12.sp,
+            )
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { connect() }, enabled = token.isNotBlank() && !ui.busy) {
+                    Text(if (ui.busy) "Checking…" else "Connect")
+                }
+                if (status.connected) {
+                    TextButton(onClick = { model.check() }, enabled = !ui.busy) {
+                        Text("Check connection")
+                    }
+                    TextButton(onClick = { model.disconnect() }, enabled = !ui.busy) {
+                        Text("Disconnect")
+                    }
+                }
+            }
+        }
     }
 }
 
