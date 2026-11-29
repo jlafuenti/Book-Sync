@@ -1,11 +1,12 @@
 """
 Music Assistant connection settings ("Play on speaker").
 
-Stored the way the Audiobookshelf connection is: `music_assistant_enabled` and
-`music_assistant_url` are `system_settings` rows, the token goes to the
-encrypted credential store and comes back masked, and an admin-only test
-endpoint checks the connection from the server. A plain user sees one derived,
-non-secret boolean, `music_assistant_configured`.
+The admin keeps only the off switch and the address: `music_assistant_enabled`
+and `music_assistant_url` are `system_settings` rows, and an admin-only test
+endpoint checks that the address answers like Music Assistant. There is no
+admin token any more: each person saves their own from the Account page
+(tests/test_speakers_router.py). A plain user sees one derived, non-secret
+boolean, `music_assistant_configured` (enabled and an address saved).
 """
 
 import json
@@ -65,13 +66,16 @@ async def test_defaults_are_off(make_client, make_user, auth_header):
         body = (await c.get("/api/settings/", headers=auth_header(admin))).json()
     assert body["music_assistant_enabled"] is False
     assert body["music_assistant_url"] == ""
-    assert body["music_assistant_token"] == ""
     assert body["music_assistant_configured"] is False
 
 
-async def test_token_goes_to_the_credential_store_and_comes_back_masked(
-    make_client, make_user, auth_header, enc_key
-):
+async def test_there_is_no_admin_token_setting(make_client, make_user, auth_header, enc_key):
+    """The token is per person now. A client that still sends the old key is
+    ignored: nothing is stored, as a setting row or a credential."""
+    from sqlalchemy import select
+
+    from models.settings import SystemSetting
+
     admin = await make_user(username="adm", role="admin")
     async with make_client(settings_router.router) as c:
         put = await c.put("/api/settings/", headers=auth_header(admin), json={
@@ -79,24 +83,46 @@ async def test_token_goes_to_the_credential_store_and_comes_back_masked(
             "music_assistant_token": "ma-secret",
         })
         assert put.status_code == 200
-        assert put.json()["music_assistant_token"] == _MASK
-        async with async_session() as s:
-            assert await credentials.get_credential(s, ma.CREDENTIAL) == "ma-secret"
-
-        # The mask round-tripped means "unchanged".
-        await c.put("/api/settings/", headers=auth_header(admin), json={"music_assistant_token": _MASK})
-        async with async_session() as s:
-            assert await credentials.get_credential(s, ma.CREDENTIAL) == "ma-secret"
-
+        assert "music_assistant_token" not in put.json()
         body = (await c.get("/api/settings/", headers=auth_header(admin))).json()
-        assert body["music_assistant_token"] == _MASK
-        assert body["music_assistant_configured"] is True
-        assert "ma-secret" not in json.dumps(body)
+    assert "music_assistant_token" not in body
+    assert "ma-secret" not in json.dumps(body)
+    async with async_session() as s:
+        assert await credentials.get_credential(s, ma.LEGACY_CREDENTIAL) is None
+        row = (await s.execute(
+            select(SystemSetting).where(SystemSetting.key == "music_assistant_token")
+        )).scalar_one_or_none()
+    assert row is None
 
-        # Empty clears it.
-        await c.put("/api/settings/", headers=auth_header(admin), json={"music_assistant_token": ""})
-        async with async_session() as s:
-            assert await credentials.get_credential(s, ma.CREDENTIAL) is None
+
+async def test_saving_settings_deletes_a_leftover_household_token(make_client, make_user, auth_header, enc_key):
+    """The old global credential is ignored everywhere and removed on the next
+    save, never handed to any one person."""
+    admin = await make_user(username="adm", role="admin")
+    async with async_session() as s:
+        await credentials.set_credential(s, ma.LEGACY_CREDENTIAL, "household-token")
+        await ma.save_token(s, admin.id, "admins-own")
+        await s.commit()
+    async with make_client(settings_router.router) as c:
+        r = await c.put("/api/settings/", headers=auth_header(admin), json={"backup_hour": 4})
+        assert r.status_code == 200
+    async with async_session() as s:
+        assert await credentials.get_credential(s, ma.LEGACY_CREDENTIAL) is None
+        # A person's own token is not touched.
+        assert await ma.has_token(s, admin.id) is True
+
+
+async def test_configured_means_enabled_with_an_address(make_client, make_user, auth_header):
+    admin = await make_user(username="adm", role="admin")
+    async with make_client(settings_router.router) as c:
+        body = (await c.put("/api/settings/", headers=auth_header(admin), json={
+            "music_assistant_enabled": True, "music_assistant_url": MA_URL,
+        })).json()
+        assert body["music_assistant_configured"] is True
+        body = (await c.put("/api/settings/", headers=auth_header(admin), json={
+            "music_assistant_enabled": False,
+        })).json()
+    assert body["music_assistant_configured"] is False
 
 
 async def test_a_plain_user_sees_only_the_boolean(make_client, make_user, auth_header, enc_key):
@@ -108,7 +134,6 @@ async def test_a_plain_user_sees_only_the_boolean(make_client, make_user, auth_h
 
         await c.put("/api/settings/", headers=auth_header(admin), json={
             "music_assistant_enabled": True, "music_assistant_url": MA_URL,
-            "music_assistant_token": "ma-secret",
         })
         body = (await c.get("/api/settings/", headers=auth_header(user))).json()
 
@@ -117,14 +142,19 @@ async def test_a_plain_user_sees_only_the_boolean(make_client, make_user, auth_h
         assert leaked not in body
 
 
-async def test_configured_needs_enabled(make_client, make_user, auth_header, enc_key):
-    admin = await make_user(username="adm", role="admin")
+@pytest.mark.parametrize("role", ["user", "editor"])
+async def test_a_non_admin_cannot_set_the_address(make_client, make_user, auth_header, role):
+    """The URL is fetched with allow_private=True, which is only sound while
+    an admin chose it. The settings PUT is admin-only; the per-user speaker
+    routes have no URL field at all (tests/test_speakers_router.py)."""
+    user = await make_user(username=f"u_{role}", role=role)
     async with make_client(settings_router.router) as c:
-        body = (await c.put("/api/settings/", headers=auth_header(admin), json={
-            "music_assistant_enabled": False, "music_assistant_url": MA_URL,
-            "music_assistant_token": "ma-secret",
-        })).json()
-    assert body["music_assistant_configured"] is False
+        r = await c.put("/api/settings/", headers=auth_header(user), json={
+            "music_assistant_enabled": True, "music_assistant_url": "http://192.0.2.66:8095",
+        })
+    assert r.status_code == 403
+    async with async_session() as s:
+        assert await ma.is_available(s) is False
 
 
 async def test_the_derived_boolean_is_never_stored(make_client, make_user, auth_header, enc_key):
@@ -167,59 +197,52 @@ async def test_put_normalises_the_url_and_allows_clearing_it(make_client, make_u
 
 
 # ---------------------------------------------------------------------------
-# Test connection
+# Test address (admin): /info only, no token
 # ---------------------------------------------------------------------------
 
-async def test_connection_reports_version_players_and_tandem_providers(
+async def test_address_check_reports_the_version_and_sends_no_token(
     make_client, make_user, auth_header, mock_ma
 ):
     seen = mock_ma(_healthy)
     admin = await make_user(username="adm", role="admin")
     async with make_client(settings_router.router) as c:
         r = await c.post("/api/settings/test-music-assistant", headers=auth_header(admin),
-                         json={"url": MA_URL, "token": "good-token"})
+                         json={"url": MA_URL})
     assert r.status_code == 200, r.text
-    assert r.json() == {
-        "success": True, "server_version": "2.10.0", "schema_version": 28,
-        "player_count": 2, "tandem_provider_count": 1,
-    }
-    # The token travelled in a header, never the URL.
-    assert all("good-token" not in str(req.url) for req in seen)
+    assert r.json() == {"success": True, "server_version": "2.10.0", "schema_version": 28}
+    assert [req.url.path for req in seen] == ["/info"]
+    assert all("Authorization" not in req.headers for req in seen)
 
 
-async def test_connection_falls_back_to_the_saved_token_on_the_mask(
-    make_client, make_user, auth_header, mock_ma, enc_key
-):
-    mock_ma(_healthy)
+async def test_address_check_ignores_a_token_a_stale_client_sends(make_client, make_user, auth_header, mock_ma):
+    seen = mock_ma(_healthy)
     admin = await make_user(username="adm", role="admin")
-    async with async_session() as s:
-        await credentials.set_credential(s, ma.CREDENTIAL, "good-token")
-        await s.commit()
     async with make_client(settings_router.router) as c:
         r = await c.post("/api/settings/test-music-assistant", headers=auth_header(admin),
-                         json={"url": MA_URL, "token": _MASK})
+                         json={"url": MA_URL, "token": "good-token"})
     assert r.status_code == 200
-    assert r.json()["success"] is True
+    assert all("Authorization" not in req.headers for req in seen)
 
 
-async def test_connection_needs_a_token(make_client, make_user, auth_header, mock_ma):
-    mock_ma(_healthy)
+async def test_address_check_refuses_something_that_is_not_music_assistant(
+    make_client, make_user, auth_header, mock_ma
+):
+    mock_ma(lambda request: httpx.Response(200, json={"hello": "world"}))
     admin = await make_user(username="adm", role="admin")
     async with make_client(settings_router.router) as c:
         r = await c.post("/api/settings/test-music-assistant", headers=auth_header(admin),
-                         json={"url": MA_URL, "token": ""})
+                         json={"url": MA_URL})
     assert r.status_code == 400
-    assert "token" in r.json()["detail"].lower()
+    assert "music assistant" in r.json()["detail"].lower()
 
 
-async def test_connection_with_a_wrong_token_says_so(make_client, make_user, auth_header, mock_ma):
-    mock_ma(_healthy)
+async def test_address_check_refuses_non_json(make_client, make_user, auth_header, mock_ma):
+    mock_ma(lambda request: httpx.Response(200, content=b"<html>"))
     admin = await make_user(username="adm", role="admin")
     async with make_client(settings_router.router) as c:
         r = await c.post("/api/settings/test-music-assistant", headers=auth_header(admin),
-                         json={"url": MA_URL, "token": "wrong"})
+                         json={"url": MA_URL})
     assert r.status_code == 400
-    assert "token" in r.json()["detail"].lower()
 
 
 async def test_connection_unreachable(make_client, make_user, auth_header, mock_ma):
@@ -229,19 +252,8 @@ async def test_connection_unreachable(make_client, make_user, auth_header, mock_
     admin = await make_user(username="adm", role="admin")
     async with make_client(settings_router.router) as c:
         r = await c.post("/api/settings/test-music-assistant", headers=auth_header(admin),
-                         json={"url": MA_URL, "token": "good-token"})
+                         json={"url": MA_URL})
     assert r.status_code == 400
-    assert "reach" in r.json()["detail"].lower()
-
-
-async def test_connection_unreachable_says_it_once(make_client, make_user, auth_header, mock_ma):
-    def down(request):
-        raise httpx.ConnectError("refused", request=request)
-    mock_ma(down)
-    admin = await make_user(username="adm", role="admin")
-    async with make_client(settings_router.router) as c:
-        r = await c.post("/api/settings/test-music-assistant", headers=auth_header(admin),
-                         json={"url": MA_URL, "token": "good-token"})
     detail = r.json()["detail"]
     assert detail.lower().count("could not reach") == 1
     assert "ConnectError" not in detail
@@ -258,7 +270,7 @@ async def test_connection_unreachable_over_https_suggests_http(make_client, make
     admin = await make_user(username="adm", role="admin")
     async with make_client(settings_router.router) as c:
         r = await c.post("/api/settings/test-music-assistant", headers=auth_header(admin),
-                         json={"url": MA_URL.replace("http://", "https://"), "token": "good-token"})
+                         json={"url": MA_URL.replace("http://", "https://")})
     assert r.status_code == 400
     assert "http://" in r.json()["detail"]
 
@@ -268,9 +280,18 @@ async def test_connection_rejects_a_bad_scheme_before_any_request(make_client, m
     admin = await make_user(username="adm", role="admin")
     async with make_client(settings_router.router) as c:
         r = await c.post("/api/settings/test-music-assistant", headers=auth_header(admin),
-                         json={"url": "file:///etc/passwd", "token": "good-token"})
+                         json={"url": "file:///etc/passwd"})
     assert r.status_code == 400
     assert "Invalid URL" in r.json()["detail"]
+    assert seen == []
+
+
+async def test_connection_needs_a_url(make_client, make_user, auth_header, mock_ma):
+    seen = mock_ma(_healthy)
+    admin = await make_user(username="adm", role="admin")
+    async with make_client(settings_router.router) as c:
+        r = await c.post("/api/settings/test-music-assistant", headers=auth_header(admin), json={"url": " "})
+    assert r.status_code == 400
     assert seen == []
 
 
@@ -278,12 +299,12 @@ async def test_connection_allows_a_private_lan_url(make_client, make_user, auth_
     """Deliberate, and pinned: MA lives on the LAN, so this admin-only endpoint
     and the speaker routes reach private addresses (allow_private=True), the
     same decision as test-abs and test-remote. Loopback and link-local stay
-    refused -- see the next test."""
+    refused -- see the next test. Only an admin ever supplies this address."""
     mock_ma(_healthy)
     admin = await make_user(username="adm", role="admin")
     async with make_client(settings_router.router) as c:
         r = await c.post("/api/settings/test-music-assistant", headers=auth_header(admin),
-                         json={"url": "http://192.0.2.20:8095", "token": "good-token"})
+                         json={"url": "http://192.0.2.20:8095"})
     assert r.status_code == 200
 
 
@@ -295,7 +316,7 @@ async def test_connection_refuses_loopback(make_client, make_user, auth_header, 
     admin = await make_user(username="adm", role="admin")
     async with make_client(settings_router.router) as c:
         r = await c.post("/api/settings/test-music-assistant", headers=auth_header(admin),
-                         json={"url": url, "token": "good-token"})
+                         json={"url": url})
     assert r.status_code == 400
     assert seen == []
 
@@ -306,6 +327,6 @@ async def test_connection_is_admin_only(make_client, make_user, auth_header, moc
     user = await make_user(username=f"u_{role}", role=role)
     async with make_client(settings_router.router) as c:
         r = await c.post("/api/settings/test-music-assistant", headers=auth_header(user),
-                         json={"url": MA_URL, "token": "good-token"})
+                         json={"url": MA_URL})
     assert r.status_code == 403
     assert seen == []

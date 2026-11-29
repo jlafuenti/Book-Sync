@@ -3,7 +3,15 @@
 speaker, through Tandem's server.
 
 The browser never talks to Music Assistant (MA): MA is plain HTTP on the LAN,
-the web app is HTTPS, and MA's token stays here. Every MA call goes through
+the web app is HTTPS, and MA's token stays here.
+
+**Per person.** The admin sets only whether the feature exists and MA's
+address (System page). Each person switches it on for themselves
+(`User.speakers_enabled`, off by default) and connects their *own* MA
+long-lived token (`/connection` below); every route here calls MA with the
+requesting person's token and the admin's URL. No route here takes an address:
+the URL is fetched with `allow_private=True`, which is sound only while an
+admin chose it. Every MA call goes through
 `services/music_assistant.py`, and every MA failure leaves this router as a
 stable `detail` code with a 4xx/502/504 -- never a 500.
 
@@ -28,7 +36,7 @@ import logging
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -76,6 +84,55 @@ class SpeakerState(StrictResponse):
     audiobook_id: Optional[int] = None
     title: Optional[str] = None
     volume: Optional[int] = None
+
+
+class ConnectionStatus(StrictResponse):
+    """This person's side of Play on speaker. Never the token itself."""
+
+    # The admin enabled it and saved an address.
+    available: bool
+    # This person switched it on for their account.
+    enabled: bool
+    # This person has a token of their own on file.
+    connected: bool
+
+
+class ConnectionResult(ConnectionStatus):
+    """What connecting a token found, from MA with that token."""
+
+    server_version: Optional[str] = None
+    player_count: int
+    # Tandem provider instances visible to this token.
+    tandem_provider_count: int
+    # Whether one of them could be tied to this person (`resolve_instance`);
+    # when not, `link_code` is the stable code play would refuse with.
+    linked: bool
+    link_code: Optional[str] = None
+
+
+# A long-lived MA token is a JWT of a few hundred characters; this is generous.
+_TOKEN_MAX = 4096
+
+
+class ConnectRequest(BaseModel):
+    # `extra="forbid"`: a `url` (or anything else) is refused, not ignored, so
+    # there is visibly no way for a non-admin to name an address.
+    model_config = ConfigDict(extra="forbid")
+
+    token: str = Field(min_length=1, max_length=_TOKEN_MAX)
+
+    @model_validator(mode="after")
+    def _not_blank(self):
+        self.token = self.token.strip()
+        if not self.token:
+            raise ValueError("token must not be blank")
+        return self
+
+
+class EnableRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
 
 
 class PlayRequest(BaseModel):
@@ -148,6 +205,101 @@ def _state(player: dict, queue: Optional[dict], instance_id: Optional[str]) -> d
     }
 
 
+async def _status(db: AsyncSession, user: User) -> dict:
+    return {
+        "available": await ma.is_available(db),
+        "enabled": bool(user.speakers_enabled),
+        "connected": await ma.has_token(db, user.id),
+    }
+
+
+# ---------------------------------------------------------------------------
+# This person's connection
+# ---------------------------------------------------------------------------
+
+@router.get("/connection", response_model=ConnectionStatus)
+async def get_connection(
+    db: AsyncSession = Depends(get_db, scope="function"),
+    user: User = Depends(refuse_demo),
+):
+    """Whether Play on speaker is available, switched on and connected for the
+    caller. Reads the database only; never contacts MA, so the player can ask
+    on every open."""
+    return await _status(db, user)
+
+
+@router.put("/connection", response_model=ConnectionResult)
+async def connect_token(
+    body: ConnectRequest,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    user: User = Depends(refuse_demo),
+):
+    """Check the caller's own MA token against the admin's address, then store
+    it encrypted. Refused (400, a readable reason) means nothing was stored and
+    any token already on file is kept. Does not switch the feature on.
+    """
+    try:
+        url = await ma.load_address(db)
+    except ma.MusicAssistantError as e:
+        raise _http(e)
+    conn = ma.Connection(url=url, token=body.token)
+    try:
+        info = await ma.server_info(url)
+        players = await ma.get_players(conn)
+        providers = await ma.get_providers(conn)
+    except ma.AuthRefused:
+        raise HTTPException(status_code=400, detail="Music Assistant refused the token. Create a long-lived "
+                                                    "token in your Music Assistant profile and paste it here.")
+    except ma.Unreachable as e:
+        raise HTTPException(status_code=400, detail=ma.unreachable_message(e, url))
+    except ma.MusicAssistantError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    link_code = None
+    try:
+        ma.resolve_instance(providers, user.username, await ma.linked_instance_ids(db, user.id))
+    except (ma.ProviderMissing, ma.ProviderUnavailable, ma.AccountNotLinked) as e:
+        link_code = e.code
+
+    await ma.save_token(db, user.id, body.token)
+    version = info.get("server_version")
+    tandem = [p for p in (providers if isinstance(providers, list) else [])
+              if isinstance(p, dict) and p.get("domain") == ma.PROVIDER_DOMAIN]
+    return {
+        **await _status(db, user),
+        "connected": True,
+        "server_version": version if isinstance(version, str) else None,
+        "player_count": len(players) if isinstance(players, list) else 0,
+        "tandem_provider_count": len(tandem),
+        "linked": link_code is None,
+        "link_code": link_code,
+    }
+
+
+@router.patch("/connection", response_model=ConnectionStatus)
+async def set_enabled(
+    body: EnableRequest,
+    db: AsyncSession = Depends(get_db, scope="function"),
+    user: User = Depends(refuse_demo),
+):
+    """Switch Play on speaker on or off for the caller. Off keeps the stored
+    token, so switching back on is one step; on needs no token yet."""
+    user.speakers_enabled = body.enabled
+    await db.flush()
+    return await _status(db, user)
+
+
+@router.delete("/connection", response_model=ConnectionStatus)
+async def disconnect(
+    db: AsyncSession = Depends(get_db, scope="function"),
+    user: User = Depends(refuse_demo),
+):
+    """Remove the caller's MA token. Idempotent; leaves the switch alone."""
+    await ma.forget_token(db, user.id)
+    await db.flush()
+    return await _status(db, user)
+
+
 # ---------------------------------------------------------------------------
 # Routes
 # ---------------------------------------------------------------------------
@@ -155,14 +307,15 @@ def _state(player: dict, queue: Optional[dict], instance_id: Optional[str]) -> d
 @router.get("", response_model=SpeakerList)
 async def list_speakers(
     db: AsyncSession = Depends(get_db, scope="function"),
-    _: User = Depends(refuse_demo),
+    user: User = Depends(refuse_demo),
 ):
-    """The speakers MA offers. Not configured is a 200 with `configured: false`,
-    so the web can hide the picker without treating it as an error."""
-    if not await ma.is_configured(db):
+    """The speakers MA offers this person. Not configured by the admin, switched
+    off, or no token of theirs is a 200 with `configured: false` and no MA
+    call, so the web can hide the picker without treating it as an error."""
+    if not await ma.is_configured(db, user):
         return {"configured": False, "players": []}
     try:
-        conn = await ma.load_connection(db)
+        conn = await ma.load_connection(db, user)
         players = ma.visible_players(await ma.get_players(conn))
     except ma.MusicAssistantError as e:
         raise _http(e)
@@ -191,7 +344,7 @@ async def play_on_speaker(
         raise HTTPException(status_code=404, detail="Audiobook not found")
 
     try:
-        conn = await ma.load_connection(db)
+        conn = await ma.load_connection(db, user)
         instance_id = await _resolve(db, conn, user)
         player = await _find_player(conn, player_id)
         if not player["available"]:
@@ -214,7 +367,7 @@ async def speaker_state(
     """What the speaker is playing and where. Polled by the web player every
     few seconds while a speaker has the book."""
     try:
-        conn = await ma.load_connection(db)
+        conn = await ma.load_connection(db, user)
         player = await _find_player(conn, player_id)
         instance_id = await _resolve_or_none(db, conn, user)
         return _state(player, await _queue(conn, player_id), instance_id)
@@ -232,11 +385,11 @@ async def speaker_command(
     """Transport for a speaker playing this user's book.
 
     Refused (`speaker_not_playing_yours`) when the speaker is playing anything
-    else: MA's token reaches every speaker in the house, and a Tandem account
-    may drive only its own hand-off.
+    else: a person's MA token typically reaches every speaker in the house,
+    and a Tandem account may drive only its own hand-off.
     """
     try:
-        conn = await ma.load_connection(db)
+        conn = await ma.load_connection(db, user)
         player = await _find_player(conn, player_id)
         instance_id = await _resolve_or_none(db, conn, user)
         queue = await _queue(conn, player_id)

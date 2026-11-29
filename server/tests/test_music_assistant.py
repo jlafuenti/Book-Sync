@@ -409,40 +409,119 @@ async def _set(db, **values):
     await db.commit()
 
 
+class _User:
+    """Just what load_connection reads off the signed-in user."""
+
+    def __init__(self, id=1, speakers_enabled=True):
+        self.id = id
+        self.speakers_enabled = speakers_enabled
+
+
+def test_the_credential_key_is_per_user_and_fits_the_store():
+    from models.import_source import ImportSourceCredential
+
+    assert ma.user_credential(7) == "music_assistant:user:7"
+    assert ma.user_credential(7) != ma.user_credential(8)
+    # The store's key column is String(50); a large id still fits.
+    limit = ImportSourceCredential.__table__.c.source_key.type.length
+    assert len(ma.user_credential(2**63 - 1)) <= limit
+
+
 async def test_load_connection_not_configured_by_default(db):
     with pytest.raises(ma.NotConfigured) as e:
-        await ma.load_connection(db)
+        await ma.load_connection(db, _User())
     assert e.value.code == "speakers_not_configured"
-    assert await ma.is_configured(db) is False
+    assert await ma.is_available(db) is False
+    assert await ma.is_configured(db, _User()) is False
 
 
-async def test_load_connection_needs_enabled_url_and_token(db, enc_key):
+async def test_available_needs_enabled_and_url_but_no_token(db):
+    await _set(db, music_assistant_enabled="True")
+    assert await ma.is_available(db) is False
+    await _set(db, music_assistant_url=MA_URL)
+    assert await ma.is_available(db) is True
+
+
+async def test_load_connection_uses_this_users_token_with_the_admins_url(db, enc_key):
     from services import credentials
 
     await _set(db, music_assistant_enabled="True", music_assistant_url=MA_URL + "/")
-    assert await ma.is_configured(db) is False  # no token yet
-    await credentials.set_credential(db, ma.CREDENTIAL, "tok")
+    with pytest.raises(ma.NotConnected) as e:
+        await ma.load_connection(db, _User(1))
+    assert e.value.code == "speaker_not_connected"
+    assert e.value.status == 409
+
+    await ma.save_token(db, 1, "tok-one")
+    await ma.save_token(db, 2, "tok-two")
     await db.commit()
-    assert await ma.is_configured(db) is True
-    conn = await ma.load_connection(db)
-    assert conn == ma.Connection(url=MA_URL, token="tok")
+    assert await credentials.get_credential(db, "music_assistant:user:1") == "tok-one"
+    assert await ma.is_configured(db, _User(1)) is True
+    assert await ma.load_connection(db, _User(1)) == ma.Connection(url=MA_URL, token="tok-one")
+    assert await ma.load_connection(db, _User(2)) == ma.Connection(url=MA_URL, token="tok-two")
+    with pytest.raises(ma.NotConnected):
+        await ma.load_connection(db, _User(3))
+
+
+async def test_a_disabled_user_is_refused_even_with_a_token(db, enc_key):
+    await _set(db, music_assistant_enabled="True", music_assistant_url=MA_URL)
+    await ma.save_token(db, 1, "tok")
+    await db.commit()
+    off = _User(1, speakers_enabled=False)
+    with pytest.raises(ma.Disabled) as e:
+        await ma.load_connection(db, off)
+    assert (e.value.code, e.value.status) == ("speaker_disabled", 409)
+    assert await ma.is_configured(db, off) is False
+
+
+async def test_a_global_token_is_never_used(db, enc_key):
+    """The old admin-wide credential grants nobody anything now."""
+    from services import credentials
+
+    await _set(db, music_assistant_enabled="True", music_assistant_url=MA_URL)
+    await credentials.set_credential(db, ma.LEGACY_CREDENTIAL, "household-token")
+    await db.commit()
+    with pytest.raises(ma.NotConnected):
+        await ma.load_connection(db, _User(1))
+
+
+async def test_forget_token_and_has_token(db, enc_key):
+    await ma.save_token(db, 1, "tok")
+    await ma.save_token(db, 2, "other")
+    await db.commit()
+    assert await ma.has_token(db, 1) is True
+    await ma.forget_token(db, 1)
+    await db.commit()
+    assert await ma.has_token(db, 1) is False
+    assert await ma.has_token(db, 2) is True
+    await ma.forget_token(db, 1)  # idempotent
+
+
+async def test_forget_legacy_token(db, enc_key):
+    from services import credentials
+
+    await credentials.set_credential(db, ma.LEGACY_CREDENTIAL, "household-token")
+    await ma.save_token(db, 1, "mine")
+    await db.commit()
+    await ma.forget_legacy_token(db)
+    await db.commit()
+    assert await credentials.get_credential(db, ma.LEGACY_CREDENTIAL) is None
+    assert await ma.has_token(db, 1) is True
 
 
 async def test_load_connection_disabled_wins(db, enc_key):
-    from services import credentials
-
     await _set(db, music_assistant_enabled="false", music_assistant_url=MA_URL)
-    await credentials.set_credential(db, ma.CREDENTIAL, "tok")
+    await ma.save_token(db, 1, "tok")
     await db.commit()
-    assert await ma.is_configured(db) is False
+    assert await ma.is_available(db) is False
+    with pytest.raises(ma.NotConfigured):
+        await ma.load_connection(db, _User(1))
 
 
 async def test_load_connection_runs_the_ssrf_guard_with_private_allowed(db, enc_key, monkeypatch):
     """The MA URL is admin-supplied and is expected to be on the LAN, so the
     guard runs with allow_private=True -- the same admin-gated decision as the
-    Audiobookshelf and Jetson URLs. Loopback and link-local stay refused."""
-    from services import credentials
-
+    Audiobookshelf and Jetson URLs. Loopback and link-local stay refused.
+    Only an admin sets the URL; a user supplies a token, never an address."""
     calls = []
 
     async def fake_guard(url, *, allow_private=False):
@@ -450,21 +529,38 @@ async def test_load_connection_runs_the_ssrf_guard_with_private_allowed(db, enc_
 
     monkeypatch.setattr(ma, "assert_safe_url_async", fake_guard)
     await _set(db, music_assistant_enabled="True", music_assistant_url=MA_URL)
-    await credentials.set_credential(db, ma.CREDENTIAL, "tok")
+    await ma.save_token(db, 1, "tok")
     await db.commit()
-    await ma.load_connection(db)
+    await ma.load_connection(db, _User(1))
+    assert calls == [(MA_URL, True)]
+    calls.clear()
+    assert await ma.load_address(db) == MA_URL
     assert calls == [(MA_URL, True)]
 
 
 async def test_load_connection_refuses_a_loopback_url(db, enc_key):
-    from services import credentials
-
     await _set(db, music_assistant_enabled="True", music_assistant_url="http://127.0.0.1:8095")
-    await credentials.set_credential(db, ma.CREDENTIAL, "tok")
+    await ma.save_token(db, 1, "tok")
     await db.commit()
     with pytest.raises(ma.MusicAssistantError) as e:
-        await ma.load_connection(db)
+        await ma.load_connection(db, _User(1))
     assert e.value.code == "speaker_url_rejected"
+    with pytest.raises(ma.MusicAssistantError) as e:
+        await ma.load_address(db)
+    assert e.value.code == "speaker_url_rejected"
+
+
+@pytest.mark.parametrize("status, url, expect, absent", [
+    (504, "http://ma.example.com:8095", "did not answer in time", "https"),
+    (502, "https://ma.example.com:8095", "http://", None),
+    (502, "http://ma.example.com:8095", "firewall", "https"),
+])
+def test_unreachable_message(status, url, expect, absent):
+    msg = ma.unreachable_message(ma.Unreachable("x", status=status), url)
+    assert expect in msg
+    assert msg.lower().count("could not reach") == 1
+    if absent:
+        assert absent not in msg.lower()
 
 
 async def test_linked_instance_ids_reads_this_users_ma_writes(db, make_user):

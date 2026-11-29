@@ -9,7 +9,11 @@ What is pinned here:
 
 * every route needs a signed-in user, refuses the demo account, and refuses an
   API key (`api_key_scope`) -- a speaker is not a headless client's business;
-* not configured is a cheap 200 on the list and a stable 409 elsewhere;
+* each person connects their OWN Music Assistant token and switches the
+  feature on for themselves; every route uses the requesting person's token
+  with the admin's URL, and nobody but an admin can influence that URL;
+* not configured, switched off or not connected is a cheap 200 on the list and
+  a stable 409 elsewhere;
 * each MA failure maps to a stable `detail` code and a 502/504, never a 500;
 * the provider instance is resolved per user and the server refuses rather
   than guess (`speaker_account_not_linked`, `speaker_provider_missing`);
@@ -28,7 +32,8 @@ from config import settings as app_settings
 from database import async_session
 from models.bookmark import Bookmark
 from models.settings import SystemSetting
-from routers import auth, speakers
+from models.user import User
+from routers import auth, speakers, users
 from services import credentials
 from services import music_assistant as ma
 from tests.factories import make_audiobook
@@ -56,6 +61,9 @@ class FakeMA:
         self.queues = {}
         self.commands = []
         self.fail = None  # a callable(request) -> Response, or an exception to raise
+        self.tokens = {"ma-token", "alice-token", "bob-token"}
+        self.auth_seen = []  # the bearer token of every command
+        self.hosts = []  # the host of every request
 
     def queue_for(self, player_id, uri=None, state="playing", elapsed=125.0, name="Bartleby"):
         self.queues[player_id] = {
@@ -67,13 +75,17 @@ class FakeMA:
         }
 
     def __call__(self, request):
+        self.hosts.append(request.url.host)
         if self.fail is not None:
             if isinstance(self.fail, Exception):
                 raise self.fail
             return self.fail(request)
         if request.url.path == "/info":
             return httpx.Response(200, json={"server_version": "2.10.0", "schema_version": 28})
-        assert request.headers["Authorization"] == "Bearer ma-token"
+        token = request.headers.get("Authorization", "").removeprefix("Bearer ")
+        self.auth_seen.append(token)
+        if token not in self.tokens:
+            return httpx.Response(401, json={"error": "unauthorized"})
         body = json.loads(request.content)
         cmd, args = body["command"], body["args"]
         self.commands.append((cmd, args))
@@ -112,18 +124,34 @@ def enc_key(monkeypatch):
     monkeypatch.setattr(app_settings, "credential_enc_keys", Fernet.generate_key().decode())
 
 
+async def connect(user, token="ma-token", *, enabled=True):
+    """What a person does on their Account page: switch it on, save a token."""
+    async with async_session() as s:
+        row = await s.get(User, user.id)
+        row.speakers_enabled = enabled
+        if token:
+            await ma.save_token(s, user.id, token)
+        await s.commit()
+
+
 @pytest.fixture
-async def configured(enc_key):
+async def available(enc_key):
+    """The admin's part: enabled, with an address. No token anywhere."""
     async with async_session() as s:
         s.add(SystemSetting(key="music_assistant_enabled", value="True"))
         s.add(SystemSetting(key="music_assistant_url", value=MA_URL))
-        await credentials.set_credential(s, ma.CREDENTIAL, "ma-token")
         await s.commit()
 
 
 @pytest.fixture
 async def alice(make_user):
     return await make_user(username="alice")
+
+
+@pytest.fixture
+async def configured(available, alice):
+    """Admin enabled it, and alice switched it on and connected her token."""
+    await connect(alice)
 
 
 @pytest.fixture
@@ -166,10 +194,19 @@ async def test_signed_out_is_401(make_client, fake_ma):
     assert r.status_code == 401
 
 
+CONNECTION_ROUTES = (
+    ("GET", "/api/speakers/connection", None),
+    ("PUT", "/api/speakers/connection", {"token": "ma-token"}),
+    ("PATCH", "/api/speakers/connection", {"enabled": True}),
+    ("DELETE", "/api/speakers/connection", None),
+)
+
+
 async def test_demo_account_is_refused(make_client, make_user, auth_header, fake_ma, configured, book):
     demo = await make_user(username="demo", role="demo")
     async with _client(make_client) as c:
         for method, path, body in (
+            *CONNECTION_ROUTES,
             ("GET", "/api/speakers", None),
             ("POST", "/api/speakers/kitchen/play", {"audiobook_id": book.id}),
             ("GET", "/api/speakers/kitchen/state", None),
@@ -194,6 +231,7 @@ async def test_an_api_key_is_refused(make_client, alice, fake_ma, configured, bo
     headers = {"Authorization": f"Bearer {key}"}
     async with _client(make_client) as c:
         for method, path, body in (
+            *CONNECTION_ROUTES,
             ("GET", "/api/speakers", None),
             ("POST", "/api/speakers/kitchen/play", {"audiobook_id": book.id}),
             ("GET", "/api/speakers/kitchen/state", None),
@@ -234,17 +272,296 @@ async def test_ma_failures_are_never_a_500(make_client, alice, auth_header, fake
             assert r.json()["detail"] == code
 
 
+SPEAKER_ROUTES = lambda book: (  # noqa: E731
+    ("POST", "/api/speakers/kitchen/play", {"audiobook_id": book.id}),
+    ("GET", "/api/speakers/kitchen/state", None),
+    ("POST", "/api/speakers/kitchen/command", {"action": "pause"}),
+)
+
+
 async def test_not_configured_is_409_elsewhere(make_client, alice, auth_header, fake_ma, book):
+    await connect(alice)  # her own part done; the admin's is not
     async with _client(make_client) as c:
-        for method, path, body in (
-            ("POST", "/api/speakers/kitchen/play", {"audiobook_id": book.id}),
-            ("GET", "/api/speakers/kitchen/state", None),
-            ("POST", "/api/speakers/kitchen/command", {"action": "pause"}),
-        ):
+        for method, path, body in SPEAKER_ROUTES(book):
             r = await c.request(method, path, json=body, headers=auth_header(alice))
             assert r.status_code == 409, path
             assert r.json()["detail"] == "speakers_not_configured"
     assert fake_ma.commands == []
+
+
+async def test_not_connected_is_a_cheap_200_list_and_409_elsewhere(make_client, alice, auth_header, fake_ma,
+                                                                   available, book):
+    await connect(alice, token=None)  # switched on, no token saved
+    async with _client(make_client) as c:
+        r = await c.get("/api/speakers", headers=auth_header(alice))
+        assert r.status_code == 200
+        assert r.json() == {"configured": False, "players": []}
+        for method, path, body in SPEAKER_ROUTES(book):
+            r = await c.request(method, path, json=body, headers=auth_header(alice))
+            assert r.status_code == 409, path
+            assert r.json()["detail"] == "speaker_not_connected"
+    assert fake_ma.commands == []
+
+
+async def test_switched_off_behaves_as_not_there(make_client, alice, auth_header, fake_ma, available, book):
+    """Off is enforced here, not only by hiding the button: a token on file
+    does nothing while the person has the feature switched off."""
+    await connect(alice, enabled=False)
+    async with _client(make_client) as c:
+        r = await c.get("/api/speakers", headers=auth_header(alice))
+        assert r.json() == {"configured": False, "players": []}
+        for method, path, body in SPEAKER_ROUTES(book):
+            r = await c.request(method, path, json=body, headers=auth_header(alice))
+            assert r.status_code == 409, path
+            assert r.json()["detail"] == "speaker_disabled"
+    assert fake_ma.commands == []
+
+
+async def test_new_accounts_start_switched_off(make_client, make_user, auth_header, fake_ma, available):
+    dora = await make_user(username="dora")
+    async with _client(make_client) as c:
+        r = await c.get("/api/speakers/connection", headers=auth_header(dora))
+    assert r.json() == {"available": True, "enabled": False, "connected": False}
+
+
+async def test_every_route_uses_the_requesting_persons_token(make_client, alice, make_user, auth_header,
+                                                             fake_ma, available, book):
+    bob = await make_user(username="bob")
+    await connect(alice, "alice-token")
+    await connect(bob, "bob-token")
+    fake_ma.queue_for("kitchen", f"t-alice://audiobook/{book.id}")
+    async with _client(make_client) as c:
+        for who, token in ((alice, "alice-token"), (bob, "bob-token")):
+            fake_ma.auth_seen.clear()
+            await c.get("/api/speakers", headers=auth_header(who))
+            await c.get("/api/speakers/kitchen/state", headers=auth_header(who))
+            await c.post("/api/speakers/kitchen/command", json={"action": "pause"}, headers=auth_header(who))
+            await c.post("/api/speakers/kitchen/play", json={"audiobook_id": book.id}, headers=auth_header(who))
+            assert fake_ma.auth_seen and set(fake_ma.auth_seen) == {token}, who.username
+
+
+async def test_a_leftover_household_token_grants_nothing(make_client, alice, auth_header, fake_ma, available):
+    await connect(alice, token=None)
+    async with async_session() as s:
+        await credentials.set_credential(s, ma.LEGACY_CREDENTIAL, "ma-token")
+        await s.commit()
+    async with _client(make_client) as c:
+        r = await c.get("/api/speakers", headers=auth_header(alice))
+    assert r.json()["configured"] is False
+    assert fake_ma.commands == []
+
+
+# ---------------------------------------------------------------------------
+# The person's own connection: GET / PUT / PATCH / DELETE /api/speakers/connection
+# ---------------------------------------------------------------------------
+
+async def test_connection_when_the_admin_has_not_set_it_up(make_client, alice, auth_header, fake_ma):
+    async with _client(make_client) as c:
+        r = await c.get("/api/speakers/connection", headers=auth_header(alice))
+        assert r.status_code == 200
+        assert r.json() == {"available": False, "enabled": False, "connected": False}
+        put = await c.put("/api/speakers/connection", json={"token": "ma-token"}, headers=auth_header(alice))
+    assert put.status_code == 409
+    assert put.json()["detail"] == "speakers_not_configured"
+    assert fake_ma.commands == [] and fake_ma.auth_seen == []
+
+
+async def test_get_connection_makes_no_music_assistant_call(make_client, alice, auth_header, fake_ma, configured):
+    seen = []
+    fake_ma.fail = lambda r: seen.append(r) or httpx.Response(500)
+    async with _client(make_client) as c:
+        r = await c.get("/api/speakers/connection", headers=auth_header(alice))
+    assert r.json() == {"available": True, "enabled": True, "connected": True}
+    assert seen == []
+
+
+async def test_connect_checks_the_token_then_stores_it(make_client, alice, auth_header, fake_ma, available):
+    async with _client(make_client) as c:
+        r = await c.put("/api/speakers/connection", json={"token": "  alice-token "}, headers=auth_header(alice))
+        assert r.status_code == 200, r.text
+        assert r.json() == {
+            "available": True, "enabled": False, "connected": True,
+            "server_version": "2.10.0", "player_count": 4, "tandem_provider_count": 2,
+            "linked": True, "link_code": None,
+        }
+        assert "alice-token" not in r.text
+        # Connecting does not switch it on.
+        got = (await c.get("/api/speakers/connection", headers=auth_header(alice))).json()
+    assert got == {"available": True, "enabled": False, "connected": True}
+    assert set(fake_ma.auth_seen) == {"alice-token"}
+    async with async_session() as s:
+        assert await credentials.get_credential(s, ma.user_credential(alice.id)) == "alice-token"
+
+
+@pytest.mark.parametrize("providers, code", [
+    ([{"domain": "tandem", "instance_id": "t-x", "name": "Tandem", "available": True}],
+     "speaker_account_not_linked"),
+    ([{"domain": "spotify", "instance_id": "s1", "name": "Spotify"}], "speaker_provider_missing"),
+    ([{"domain": "tandem", "instance_id": "t-a", "name": "Tandem [alice]", "available": False}],
+     "speaker_provider_unavailable"),
+])
+async def test_connect_says_when_no_provider_can_be_linked(make_client, alice, auth_header, fake_ma, available,
+                                                           providers, code):
+    fake_ma.providers = providers
+    async with _client(make_client) as c:
+        r = await c.put("/api/speakers/connection", json={"token": "ma-token"}, headers=auth_header(alice))
+    assert r.status_code == 200
+    assert r.json()["connected"] is True
+    assert r.json()["linked"] is False
+    assert r.json()["link_code"] == code
+
+
+async def test_a_refused_token_is_a_400_and_nothing_is_stored(make_client, alice, auth_header, fake_ma, available):
+    async with _client(make_client) as c:
+        r = await c.put("/api/speakers/connection", json={"token": "wrong"}, headers=auth_header(alice))
+    assert r.status_code == 400
+    assert "token" in r.json()["detail"].lower()
+    async with async_session() as s:
+        assert await ma.has_token(s, alice.id) is False
+
+
+async def test_a_new_token_replaces_the_old_only_when_it_works(make_client, alice, auth_header, fake_ma,
+                                                              configured):
+    async with _client(make_client) as c:
+        bad = await c.put("/api/speakers/connection", json={"token": "wrong"}, headers=auth_header(alice))
+        assert bad.status_code == 400
+    async with async_session() as s:
+        assert await credentials.get_credential(s, ma.user_credential(alice.id)) == "ma-token"
+
+
+@pytest.mark.parametrize("failure, expect", [
+    (httpx.ConnectError("refused"), "firewall"),
+    (httpx.ConnectTimeout("slow"), "in time"),
+])
+async def test_connect_when_unreachable_says_why(make_client, alice, auth_header, fake_ma, available,
+                                                 failure, expect):
+    fake_ma.fail = failure
+    async with _client(make_client) as c:
+        r = await c.put("/api/speakers/connection", json={"token": "ma-token"}, headers=auth_header(alice))
+    assert r.status_code == 400
+    assert expect in r.json()["detail"]
+    assert "ConnectError" not in r.json()["detail"]
+    async with async_session() as s:
+        assert await ma.has_token(s, alice.id) is False
+
+
+async def test_connect_with_a_refused_address(make_client, alice, auth_header, fake_ma, enc_key):
+    async with async_session() as s:
+        s.add(SystemSetting(key="music_assistant_enabled", value="True"))
+        s.add(SystemSetting(key="music_assistant_url", value="http://127.0.0.1:8095"))
+        await s.commit()
+    async with _client(make_client) as c:
+        r = await c.put("/api/speakers/connection", json={"token": "ma-token"}, headers=auth_header(alice))
+    assert r.status_code == 409
+    assert r.json()["detail"] == "speaker_url_rejected"
+    assert fake_ma.auth_seen == []
+
+
+@pytest.mark.parametrize("body", [
+    {"token": ""},
+    {"token": "   "},
+    {},
+    {"token": "ma-token", "url": "http://192.0.2.66:8095"},
+    {"token": "x" * 5000},
+])
+async def test_connect_validates_the_body(make_client, alice, auth_header, fake_ma, available, body):
+    async with _client(make_client) as c:
+        r = await c.put("/api/speakers/connection", json=body, headers=auth_header(alice))
+    assert r.status_code == 422
+    assert fake_ma.commands == [] and fake_ma.auth_seen == []
+
+
+@pytest.mark.parametrize("role", ["user", "editor"])
+async def test_a_non_admin_cannot_point_the_server_at_another_address(make_client, make_user, auth_header,
+                                                                      fake_ma, available, role):
+    """The URL is fetched with allow_private=True, which is only sound while
+    an admin chose it. No per-user route takes an address: a `url` field is
+    refused outright, and every call still goes to the admin's address."""
+    who = await make_user(username=f"u_{role}", role=role)
+    async with _client(make_client) as c:
+        for method, body in (("PUT", {"token": "ma-token", "url": "http://192.0.2.66:8095"}),
+                             ("PATCH", {"enabled": True, "url": "http://192.0.2.66:8095"}),
+                             ("PATCH", {"enabled": True, "music_assistant_url": "http://192.0.2.66:8095"})):
+            r = await c.request(method, "/api/speakers/connection", json=body, headers=auth_header(who))
+            assert r.status_code == 422, (method, body)
+        ok = await c.put("/api/speakers/connection", json={"token": "ma-token"}, headers=auth_header(who))
+        assert ok.status_code == 200
+    assert fake_ma.hosts and set(fake_ma.hosts) == {"ma.example.com"}
+    async with async_session() as s:
+        assert (await s.get(SystemSetting, "music_assistant_url")).value == MA_URL
+
+
+async def test_switch_on_and_off_keeps_the_token(make_client, alice, auth_header, fake_ma, configured):
+    async with _client(make_client) as c:
+        off = await c.patch("/api/speakers/connection", json={"enabled": False}, headers=auth_header(alice))
+        assert off.status_code == 200
+        assert off.json() == {"available": True, "enabled": False, "connected": True}
+        listed = (await c.get("/api/speakers", headers=auth_header(alice))).json()
+        assert listed["configured"] is False
+        on = await c.patch("/api/speakers/connection", json={"enabled": True}, headers=auth_header(alice))
+        assert on.json() == {"available": True, "enabled": True, "connected": True}
+        listed = (await c.get("/api/speakers", headers=auth_header(alice))).json()
+        assert listed["configured"] is True
+
+
+async def test_switching_on_needs_no_token(make_client, alice, auth_header, fake_ma, available):
+    async with _client(make_client) as c:
+        r = await c.patch("/api/speakers/connection", json={"enabled": True}, headers=auth_header(alice))
+    assert r.status_code == 200
+    assert r.json() == {"available": True, "enabled": True, "connected": False}
+    assert fake_ma.commands == []
+
+
+@pytest.mark.parametrize("body", [{}, {"enabled": "maybe"}])
+async def test_patch_validates_the_body(make_client, alice, auth_header, fake_ma, available, body):
+    async with _client(make_client) as c:
+        r = await c.patch("/api/speakers/connection", json=body, headers=auth_header(alice))
+    assert r.status_code == 422
+
+
+async def test_disconnect_removes_only_this_persons_token(make_client, alice, make_user, auth_header, fake_ma,
+                                                          configured):
+    bob = await make_user(username="bob")
+    await connect(bob, "bob-token")
+    async with _client(make_client) as c:
+        r = await c.delete("/api/speakers/connection", headers=auth_header(alice))
+        assert r.status_code == 200
+        assert r.json() == {"available": True, "enabled": True, "connected": False}
+        again = await c.delete("/api/speakers/connection", headers=auth_header(alice))
+        assert again.status_code == 200
+    async with async_session() as s:
+        assert await ma.has_token(s, alice.id) is False
+        assert await ma.has_token(s, bob.id) is True
+
+
+# ---------------------------------------------------------------------------
+# Account deletion takes the token with it
+# ---------------------------------------------------------------------------
+
+async def test_deleting_your_own_account_deletes_your_token(make_client, make_user, auth_header, enc_key):
+    gone = await make_user(username="leaving", password="password123")
+    stays = await make_user(username="staying")
+    await connect(gone, "alice-token")
+    await connect(stays, "bob-token")
+    async with make_client(auth.router) as c:
+        r = await c.request("DELETE", "/api/auth/me", json={"password": "password123"}, headers=auth_header(gone))
+    assert r.status_code == 204, r.text
+    async with async_session() as s:
+        assert await credentials.get_credential(s, ma.user_credential(gone.id)) is None
+        assert await ma.has_token(s, stays.id) is True
+
+
+async def test_an_admin_deleting_an_account_deletes_its_token(make_client, make_user, auth_header, enc_key):
+    admin = await make_user(username="adm", role="admin")
+    gone = await make_user(username="leaving")
+    await connect(gone, "alice-token")
+    await connect(admin, "bob-token")
+    async with make_client(users.router) as c:
+        r = await c.delete(f"/api/users/{gone.id}", headers=auth_header(admin))
+    assert r.status_code == 200, r.text
+    async with async_session() as s:
+        assert await credentials.get_credential(s, ma.user_credential(gone.id)) is None
+        assert await ma.has_token(s, admin.id) is True
 
 
 # ---------------------------------------------------------------------------
@@ -321,6 +638,7 @@ async def test_play_with_no_tandem_provider(make_client, alice, auth_header, fak
 async def test_play_refuses_when_the_account_is_not_linked(make_client, make_user, auth_header, fake_ma,
                                                            configured, book):
     carol = await make_user(username="carol")
+    await connect(carol)
     async with _client(make_client) as c:
         r = await c.post("/api/speakers/kitchen/play", json={"audiobook_id": book.id}, headers=auth_header(carol))
     assert r.status_code == 409
@@ -342,6 +660,7 @@ async def test_play_links_by_position_evidence(make_client, make_user, auth_head
     from services.position_service import ScopeRef, apply_position
 
     carol = await make_user(username="carol")
+    await connect(carol)
     fake_ma.providers = [{"domain": "tandem", "instance_id": "t-carol", "name": "Tandem", "available": True}]
     await apply_position(db, carol.id, ScopeRef(PositionScope.AUDIOBOOK, audiobook_id=book.id), PositionUpdate(
         audio_position_ms=5000, device_id="music-assistant:t-carol",
@@ -389,6 +708,7 @@ async def test_state_of_another_users_tandem_book_is_not_ours(make_client, alice
 async def test_state_when_the_account_is_not_linked_is_still_a_200(make_client, make_user, auth_header, fake_ma,
                                                                    configured, book):
     carol = await make_user(username="carol")
+    await connect(carol)
     fake_ma.queue_for("kitchen", f"t-alice://audiobook/{book.id}")
     async with _client(make_client) as c:
         r = await c.get("/api/speakers/kitchen/state", headers=auth_header(carol))

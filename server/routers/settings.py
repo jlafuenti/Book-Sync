@@ -63,18 +63,16 @@ class TestRemoteRequest(BaseModel):
 
 
 class TestMusicAssistantRequest(BaseModel):
+    # An address check only: no token. Each person's own token is checked when
+    # they connect it (PUT /api/speakers/connection). A stale client that still
+    # sends `token` has it ignored (Pydantic drops unknown fields).
     url: str
-    token: str = ""
 
 
 class MusicAssistantTestResult(BaseModel):
     success: bool
     server_version: Optional[str] = None
     schema_version: Optional[int] = None
-    player_count: int
-    # How many Tandem provider instances MA has. Zero means "Play on speaker"
-    # will refuse with `speaker_provider_missing` until one is installed.
-    tandem_provider_count: int
 
 DEFAULT_SETTINGS = {
     "ebook_filename_patterns": [
@@ -124,12 +122,11 @@ DEFAULT_SETTINGS = {
     "abs_api_token": "",
     "abs_audiobooks_prefix": "",
     # Music Assistant, for "Play on speaker" -- owned by
-    # services/music_assistant.py. The token lives in the credential store
-    # (never a settings row) and is masked on read like the ABS token. Off
-    # until an admin configures it.
+    # services/music_assistant.py. The admin sets only the off switch and the
+    # address; each person connects their own Music Assistant token from the
+    # Account page (routers/speakers.py). Off until an admin enables it.
     "music_assistant_enabled": False,
     "music_assistant_url": "",
-    "music_assistant_token": "",
     "hardcover_api_token": "",
     # Google Books API key (issue #739): stored in the credential store, never
     # a settings row; see services/google_books.py.
@@ -177,8 +174,9 @@ DEFAULT_SETTINGS = {
 #                        one", never anything about the credential itself.
 #   music_assistant_configured
 #                        web/src/components/SpeakerPicker.jsx — whether to offer
-#                        "Play on speaker" in the player. Derived the same way:
-#                        enabled + URL + token on file, never the URL or token.
+#                        "Play on speaker" at all. Derived: the admin enabled it
+#                        and saved an address, never the address itself. Whether
+#                        *this* person connected is GET /api/speakers/connection.
 #
 # Adding a key here means deciding it is safe for a stranger with an account.
 # `tests/test_settings.py::test_settings_get_is_an_allowlist_below_admin` pins
@@ -268,13 +266,11 @@ async def _all_settings(db: AsyncSession) -> Dict[str, Any]:
     settings_dict["google_books_api_key"] = _SECRET_PLACEHOLDER if google_key else ""
     settings_dict["google_books_key_from_env"] = not google_key and bool(app_config.google_books_api_key)
 
-    # Music Assistant token, masked; `music_assistant_configured` is the
-    # non-secret fact the player reads for every role.
-    ma_token = await credential_store.get_credential(db, music_assistant.CREDENTIAL)
-    settings_dict["music_assistant_token"] = _SECRET_PLACEHOLDER if ma_token else ""
+    # `music_assistant_configured`: the admin enabled Play on speaker and saved
+    # an address. There is no admin token; each person connects their own.
     settings_dict["music_assistant_configured"] = bool(
         settings_dict.get("music_assistant_enabled") is True
-        and settings_dict.get("music_assistant_url") and ma_token
+        and settings_dict.get("music_assistant_url")
     )
 
     return settings_dict
@@ -415,13 +411,9 @@ async def update_settings(
                 await credential_store.set_credential(db, "hardcover", str(value))
             continue
 
+        # Removed: there is no household-wide Music Assistant token any more.
+        # Dropped rather than stored as a stray settings row.
         if key == "music_assistant_token":
-            if value is None or value == _SECRET_PLACEHOLDER:
-                continue
-            if str(value).strip() == "":
-                await credential_store.delete_credential(db, music_assistant.CREDENTIAL)
-            else:
-                await credential_store.set_credential(db, music_assistant.CREDENTIAL, str(value).strip())
             continue
 
         if key == "google_books_api_key":
@@ -447,6 +439,12 @@ async def update_settings(
         else:
             setting = SystemSetting(key=key, value=value)
             db.add(setting)
+
+    # The household-wide Music Assistant token from before tokens were per
+    # person is never read; any save removes it. Not migrated to anyone: that
+    # would hand one person's Music Assistant identity to every speaker request
+    # of another.
+    await music_assistant.forget_legacy_token(db)
 
     await db.commit()
     # The per-IP register bucket reads its limit through a cache in
@@ -523,12 +521,13 @@ async def test_music_assistant_connection(
     db: AsyncSession = Depends(get_db, scope="function"),
     _: User = Depends(get_admin_user),
 ):
-    """Check a Music Assistant connection: `/info` (no token) for the version,
-    then two authenticated commands, which is what proves the token.
+    """Check a Music Assistant *address*: `/info`, which needs no token,
+    reachable and answering like Music Assistant (it names its version).
 
-    Same placeholder fallback as test-abs: the mask or an empty field tests the
-    token already saved. The URL is admin-supplied and expected on the LAN, so
-    private addresses are allowed; loopback and link-local are not.
+    No token is involved: each person's token is checked when they connect it
+    from their Account page (PUT /api/speakers/connection). The URL is
+    admin-supplied and expected on the LAN, so private addresses are allowed;
+    loopback and link-local are not.
     """
     url = (body.url or "").strip()
     if not url:
@@ -539,46 +538,22 @@ async def test_music_assistant_connection(
     except ValueError as e:  # UnsafeUrlError is a ValueError
         raise HTTPException(status_code=400, detail=f"Invalid URL: {e}")
 
-    token = body.token if (body.token and body.token != _SECRET_PLACEHOLDER) else \
-        await credential_store.get_credential(db, music_assistant.CREDENTIAL)
-    if not token:
-        raise HTTPException(status_code=400, detail="A Music Assistant token is required")
-
-    conn = music_assistant.Connection(url=url, token=token)
     try:
         info = await music_assistant.server_info(url)
-        players = await music_assistant.get_players(conn)
-        providers = await music_assistant.get_providers(conn)
-    except music_assistant.AuthRefused:
-        raise HTTPException(status_code=400, detail="Music Assistant refused the token — create a long-lived "
-                                                    "token in your Music Assistant profile")
     except music_assistant.Unreachable as e:
-        # Say what an operator can act on, not httpx's exception class.
-        if e.status == 504:
-            detail = ("Could not reach Music Assistant: it did not answer in time. Check the address, "
-                      "and that a firewall lets the Tandem server reach it.")
-        elif url.lower().startswith("https://"):
-            # Music Assistant's own port speaks plain HTTP, and https:// against
-            # it dies in the TLS handshake exactly as a closed port would.
-            detail = ("Could not reach Music Assistant over https. Its own port (8095) is plain HTTP: "
-                      "try the same address starting with http://, unless it sits behind an HTTPS proxy.")
-        else:
-            detail = ("Could not reach Music Assistant: the connection failed. Check the address and "
-                      "port, and that a firewall lets the Tandem server reach it.")
-        raise HTTPException(status_code=400, detail=detail)
+        raise HTTPException(status_code=400, detail=music_assistant.unreachable_message(e, url))
     except music_assistant.MusicAssistantError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
     version = info.get("server_version")
+    if not isinstance(version, str) or not version:
+        raise HTTPException(status_code=400, detail="That address answered, but not like Music Assistant "
+                                                    "(its /info names no server version).")
     schema = info.get("schema_version")
-    tandem = [p for p in (providers if isinstance(providers, list) else [])
-              if isinstance(p, dict) and p.get("domain") == music_assistant.PROVIDER_DOMAIN]
     return {
         "success": True,
-        "server_version": version if isinstance(version, str) else None,
+        "server_version": version,
         "schema_version": schema if isinstance(schema, int) and not isinstance(schema, bool) else None,
-        "player_count": len(players) if isinstance(players, list) else 0,
-        "tandem_provider_count": len(tandem),
     }
 
 

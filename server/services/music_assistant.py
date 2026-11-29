@@ -13,6 +13,14 @@ audiobook on a speaker the user picked in the web player. The browser never
 talks to MA directly -- MA is plain HTTP on the LAN, the web app is HTTPS, and
 MA's token must stay on the server.
 
+**Who supplies what.** The admin supplies the address (`music_assistant_url`)
+and the off switch (`music_assistant_enabled`); each person supplies their
+*own* MA long-lived token, stored encrypted under `user_credential(user_id)`,
+and turns the feature on for themselves (`User.speakers_enabled`). The URL
+stays admin-only on purpose: the server fetches it with `allow_private=True`,
+which is only sound while an admin chose the address. A user's token never
+changes where the server connects.
+
 **Tandem does not write positions for speaker playback.** The MA provider
 does, as its own device. Nothing here, and nothing in `routers/speakers.py`,
 touches the position tables except to *read* which provider instances already
@@ -49,8 +57,11 @@ from services.url_safety import UnsafeUrlError, assert_safe_url_async
 
 logger = logging.getLogger(__name__)
 
-# Credential-store key for MA's long-lived token (never a settings row).
-CREDENTIAL = "music_assistant"
+# The credential-store key that once held ONE household-wide MA token. It is
+# never read: a token is per person now (`user_credential`). The System page's
+# save deletes it (`forget_legacy_token`); it is not migrated to anyone, since
+# that would hand one person's MA identity to another.
+LEGACY_CREDENTIAL = "music_assistant"
 # MA's provider domain for the Tandem provider.
 PROVIDER_DOMAIN = "tandem"
 # The device id prefix the Tandem provider writes positions under.
@@ -101,6 +112,20 @@ class AuthRefused(MusicAssistantError):
     status = 502
 
 
+class NotConnected(MusicAssistantError):
+    """This person has not saved their own MA token (or removed it)."""
+
+    code = "speaker_not_connected"
+    status = 409
+
+
+class Disabled(MusicAssistantError):
+    """This person has Play on speaker switched off for their account."""
+
+    code = "speaker_disabled"
+    status = 409
+
+
 class ProviderMissing(MusicAssistantError):
     code = "speaker_provider_missing"
     status = 409
@@ -148,29 +173,60 @@ async def _setting(db: AsyncSession, key: str) -> Optional[str]:
     )).scalar_one_or_none()
 
 
-async def _stored(db: AsyncSession) -> tuple[bool, str, Optional[str]]:
+def user_credential(user_id: int) -> str:
+    """Credential-store key for one person's MA token."""
+    return f"{LEGACY_CREDENTIAL}:user:{int(user_id)}"
+
+
+async def has_token(db: AsyncSession, user_id: int) -> bool:
+    return bool(await credential_store.get_credential(db, user_credential(user_id)))
+
+
+async def save_token(db: AsyncSession, user_id: int, token: str) -> None:
+    await credential_store.set_credential(db, user_credential(user_id), token)
+
+
+async def forget_token(db: AsyncSession, user_id: int) -> None:
+    """Remove a person's MA token: on disconnect and on account deletion."""
+    await credential_store.delete_credential(db, user_credential(user_id))
+
+
+async def forget_legacy_token(db: AsyncSession) -> None:
+    """Delete the old household-wide token, if one is still on file."""
+    await credential_store.delete_credential(db, LEGACY_CREDENTIAL)
+
+
+async def _address(db: AsyncSession) -> tuple[bool, str]:
     enabled = str(await _setting(db, SETTING_ENABLED) or "").lower() == "true"
     url = (await _setting(db, SETTING_URL) or "").strip()
-    token = await credential_store.get_credential(db, CREDENTIAL)
-    return enabled, url, token
+    return enabled, url
 
 
-async def is_configured(db: AsyncSession) -> bool:
-    """Enabled, with a URL and a token on file. Makes no network call."""
-    enabled, url, token = await _stored(db)
-    return bool(enabled and url and token)
+async def is_available(db: AsyncSession) -> bool:
+    """The admin enabled the feature and saved an address. No network call."""
+    enabled, url = await _address(db)
+    return bool(enabled and url)
 
 
-async def load_connection(db: AsyncSession) -> Connection:
-    """The stored connection, URL-checked, or `NotConfigured`.
+async def is_configured(db: AsyncSession, user) -> bool:
+    """Available, switched on by this person, with their token on file. No
+    network call."""
+    return bool(
+        await is_available(db) and getattr(user, "speakers_enabled", False)
+        and await has_token(db, user.id)
+    )
+
+
+async def load_address(db: AsyncSession) -> str:
+    """The admin's MA URL, checked, or `NotConfigured` / `speaker_url_rejected`.
 
     The URL is admin-supplied and is expected to be a private LAN address, so
     the SSRF guard runs with `allow_private=True` -- the same admin-gated
     decision as the Audiobookshelf and Jetson URLs (services/url_safety.py).
     Loopback, link-local and cloud-metadata addresses stay refused.
     """
-    enabled, url, token = await _stored(db)
-    if not (enabled and url and token):
+    enabled, url = await _address(db)
+    if not (enabled and url):
         raise NotConfigured()
     try:
         url = validate_url(url)
@@ -179,7 +235,38 @@ async def load_connection(db: AsyncSession) -> Connection:
         # UnsafeUrlError is a ValueError too; both mean the same to a caller.
         logger.warning("Music Assistant URL refused: %s", e)
         raise MusicAssistantError(str(e), code="speaker_url_rejected", status=409)
-    return Connection(url=url, token=token)
+    return url
+
+
+async def load_connection(db: AsyncSession, user) -> Connection:
+    """The admin's URL with *this user's* token.
+
+    In order: `NotConfigured` (admin has not enabled it or saved an address),
+    `Disabled` (this person switched it off), `NotConnected` (no token of
+    theirs on file), then the URL check of `load_address`.
+    """
+    if not await is_available(db):
+        raise NotConfigured()
+    if not getattr(user, "speakers_enabled", False):
+        raise Disabled()
+    token = await credential_store.get_credential(db, user_credential(user.id))
+    if not token:
+        raise NotConnected()
+    return Connection(url=await load_address(db), token=token)
+
+
+def unreachable_message(e: "Unreachable", url: str) -> str:
+    """Words for an `Unreachable`: what someone can act on, not httpx's class."""
+    if e.status == 504:
+        return ("Could not reach Music Assistant: it did not answer in time. Check the address, "
+                "and that a firewall lets the Tandem server reach it.")
+    if (url or "").lower().startswith("https://"):
+        # Music Assistant's own port speaks plain HTTP, and https:// against
+        # it dies in the TLS handshake exactly as a closed port would.
+        return ("Could not reach Music Assistant over https. Its own port (8095) is plain HTTP: "
+                "try the same address starting with http://, unless it sits behind an HTTPS proxy.")
+    return ("Could not reach Music Assistant: the connection failed. Check the address and "
+            "port, and that a firewall lets the Tandem server reach it.")
 
 
 # ---------------------------------------------------------------------------
