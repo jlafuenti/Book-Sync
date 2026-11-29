@@ -234,6 +234,35 @@ async def test_connection_unreachable(make_client, make_user, auth_header, mock_
     assert "reach" in r.json()["detail"].lower()
 
 
+async def test_connection_unreachable_says_it_once(make_client, make_user, auth_header, mock_ma):
+    def down(request):
+        raise httpx.ConnectError("refused", request=request)
+    mock_ma(down)
+    admin = await make_user(username="adm", role="admin")
+    async with make_client(settings_router.router) as c:
+        r = await c.post("/api/settings/test-music-assistant", headers=auth_header(admin),
+                         json={"url": MA_URL, "token": "good-token"})
+    detail = r.json()["detail"]
+    assert detail.lower().count("could not reach") == 1
+    assert "ConnectError" not in detail
+    # A plain-http URL gets no https hint.
+    assert "https" not in detail.lower()
+
+
+async def test_connection_unreachable_over_https_suggests_http(make_client, make_user, auth_header, mock_ma):
+    """Music Assistant's own port is plain HTTP; https:// against it fails in
+    the TLS handshake, which looks like the server being down."""
+    def down(request):
+        raise httpx.ConnectError("wrong version number", request=request)
+    mock_ma(down)
+    admin = await make_user(username="adm", role="admin")
+    async with make_client(settings_router.router) as c:
+        r = await c.post("/api/settings/test-music-assistant", headers=auth_header(admin),
+                         json={"url": MA_URL.replace("http://", "https://"), "token": "good-token"})
+    assert r.status_code == 400
+    assert "http://" in r.json()["detail"]
+
+
 async def test_connection_rejects_a_bad_scheme_before_any_request(make_client, make_user, auth_header, mock_ma):
     seen = mock_ma(_healthy)
     admin = await make_user(username="adm", role="admin")

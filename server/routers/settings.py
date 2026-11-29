@@ -553,7 +553,19 @@ async def test_music_assistant_connection(
         raise HTTPException(status_code=400, detail="Music Assistant refused the token — create a long-lived "
                                                     "token in your Music Assistant profile")
     except music_assistant.Unreachable as e:
-        raise HTTPException(status_code=400, detail=f"Could not reach Music Assistant: {e}")
+        # Say what an operator can act on, not httpx's exception class.
+        if e.status == 504:
+            detail = ("Could not reach Music Assistant: it did not answer in time. Check the address, "
+                      "and that a firewall lets the Tandem server reach it.")
+        elif url.lower().startswith("https://"):
+            # Music Assistant's own port speaks plain HTTP, and https:// against
+            # it dies in the TLS handshake exactly as a closed port would.
+            detail = ("Could not reach Music Assistant over https. Its own port (8095) is plain HTTP: "
+                      "try the same address starting with http://, unless it sits behind an HTTPS proxy.")
+        else:
+            detail = ("Could not reach Music Assistant: the connection failed. Check the address and "
+                      "port, and that a firewall lets the Tandem server reach it.")
+        raise HTTPException(status_code=400, detail=detail)
     except music_assistant.MusicAssistantError as e:
         raise HTTPException(status_code=400, detail=str(e))
 
