@@ -204,6 +204,11 @@ class AudioPlayerService : MediaLibraryService() {
     @Inject lateinit var castPortManager: CastPortManager
     @Inject lateinit var castSessionMonitor: CastSessionMonitor
     @Inject lateinit var diagnosticLogger: com.booksync.diagnostics.DiagnosticLogger
+    // "Play on Music Assistant speakers" (issue #966). While a speaker has a
+    // book, its provider is the only writer of that book's position, so every
+    // write here asks this first (saveCurrentPositionForAuto); and the way back
+    // from the speaker lands on this service's player (watchSpeakerExits).
+    @Inject lateinit var speakerSession: com.booksync.player.speaker.SpeakerSession
 
     /**
      * The app's own client — the one carrying `AuthInterceptor` and
@@ -623,6 +628,7 @@ class AudioPlayerService : MediaLibraryService() {
 
         watchForSignOut()
         watchBrowseNodeChanges()
+        watchSpeakerExits()
 
         // Hook up CastPlayer if Cast SDK was successfully initialized (in BookSyncApp).
         // CastContext.getSharedInstance() is safe here — it only returns the existing singleton
@@ -680,6 +686,40 @@ class AudioPlayerService : MediaLibraryService() {
                 player.clearMediaItems()
             }
         }
+    }
+
+    /**
+     * The way back from a Music Assistant speaker (issue #966).
+     *
+     * [com.booksync.player.speaker.SpeakerSession] decides where the phone
+     * picks up (the server's record once the provider's stop-write has landed,
+     * otherwise the last polled speaker position); this applies it to the
+     * player, whether or not the player screen is open. Collected for the
+     * service's life; an exit while the service is not running needs nothing,
+     * since there is then no player holding the book.
+     */
+    private fun watchSpeakerExits() {
+        serviceScope.launch {
+            speakerSession.exits.collect { exit -> applySpeakerExit(exit) }
+        }
+    }
+
+    /**
+     * Move the phone's player to where the speaker got to, and play if the
+     * speaker was playing. The seek is not a user seek, so it is not flushed:
+     * the position came from the server (or the speaker) and writing it back as
+     * this phone's would be a write nobody asked for. A heartbeat follows once
+     * the phone plays, as for any resume.
+     */
+    private fun applySpeakerExit(exit: com.booksync.player.speaker.SpeakerExit) {
+        val player = mediaLibrarySession?.player ?: return
+        // Google Cast has the session: that player is not the one the speaker
+        // took the book from.
+        if (player is CastPlayer) return
+        if (player.currentMediaItem?.mediaId != exit.mediaId) return
+        suppressNextSeekFlush = true
+        player.seekTo(exit.positionMs)
+        if (exit.resume) player.play()
     }
 
     /**
@@ -1327,6 +1367,15 @@ class AudioPlayerService : MediaLibraryService() {
     ) {
         val player = mediaLibrarySession?.player ?: return
         val mediaId = player.currentMediaItem?.mediaId ?: return
+        // A Music Assistant speaker has this book (issue #966): its provider is
+        // the only writer, and this player sits paused at the hand-off position,
+        // so anything written from here would drag the record back. Every write
+        // in this service comes through here — heartbeat, 30-min tick, pause and
+        // stop, seek flush, natural end, Cast switch, disconnect, onDestroy — so
+        // this one return covers them all (pinned by SpeakerWriterGateWiringTest).
+        // The hand-off's own write is the player screen's, made before the
+        // speaker is asked to play; see PlayerViewModel.flushForSpeakerHandOff.
+        if (speakerSession.suppressesWritesFor(mediaId)) return
         val posMs = player.currentPosition.toInt()
         if (posMs <= 0 && !allowZeroPosition) return
         // ExoPlayer reports C.TIME_UNSET (a large negative) until the media is
@@ -1606,6 +1655,21 @@ class AudioPlayerService : MediaLibraryService() {
             controller: MediaSession.ControllerInfo,
             playerCommand: Int,
         ): Int {
+            // A Music Assistant speaker has this book (issue #966). Playing it
+            // here too, from the notification, a headset or Android Auto, would
+            // be two copies of one book, and this one could not save its
+            // position. Pausing is still allowed (the hand-off pauses through
+            // here). Coming back to the phone goes through the player screen's
+            // "This phone", which resumes the player directly.
+            if (playerCommand == Player.COMMAND_PLAY_PAUSE && !session.player.isPlaying &&
+                speakerSession.suppressesWritesFor(session.player.currentMediaItem?.mediaId)
+            ) {
+                diagnosticLogger.i(
+                    LogChannel.AUTO, TAG,
+                    "play from pkg=${controller.packageName} refused — a speaker has this book",
+                )
+                return SessionResult.RESULT_ERROR_NOT_SUPPORTED
+            }
             if (playerCommand == Player.COMMAND_PLAY_PAUSE && session.player.isPlaying) {
                 diagnosticLogger.i(
                     LogChannel.AUTO, TAG,

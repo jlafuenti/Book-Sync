@@ -65,6 +65,13 @@ import com.booksync.player.PlaybackFailure
 import com.booksync.player.PlaybackOffsets
 import com.booksync.player.PlaybackRecovery
 import com.booksync.player.castFailureMessage
+import com.booksync.data.remote.dto.SpeakerPlayerDto
+import com.booksync.player.speaker.HandOff
+import com.booksync.player.speaker.SpeakerMode
+import com.booksync.player.speaker.SpeakerPickerState
+import com.booksync.player.speaker.SpeakerSession
+import com.booksync.player.speaker.SpeakerTarget
+import com.booksync.player.speaker.speakerPickerState
 import com.booksync.player.playbackFailureFor
 import com.booksync.player.toUri
 import com.booksync.ui.theme.Tandem
@@ -127,6 +134,7 @@ class PlayerViewModel @Inject constructor(
     private val coverArtHelper: com.booksync.auto.CoverArtHelper,
     networkMonitor: com.booksync.data.util.NetworkMonitor,
     private val castSessionMonitor: com.booksync.cast.CastSessionMonitor,
+    private val speakerSession: SpeakerSession,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -145,6 +153,132 @@ class PlayerViewModel @Inject constructor(
     // audiobookId is set when launched from standalone player route (player/standalone/{audiobookId})
     private val standaloneAudiobookId: Int = savedStateHandle.get<Int>("audiobookId") ?: -1
     val isStandalone: Boolean get() = standaloneAudiobookId > 0
+
+    // ---- Play on Music Assistant speakers (issue #966) ----------------------
+    //
+    // The speaker session is the process's, not this screen's: speaker mode
+    // outlives the player screen, and while it lasts the provider in Music
+    // Assistant writes the position, not this phone. Everything here is either
+    // a read of it or a hand-over to it.
+
+    /** The media id every position writer is gated on — the id the service's player holds. */
+    private val playerMediaId: String
+        get() = if (isStandalone) MediaId.Audiobook(standaloneAudiobookId).value else MediaId.Pair(pairId).value
+
+    /**
+     * Whether to show the speaker button at all: the server says the admin made
+     * it available, this person switched it on, and connected a token. False
+     * until it answers, and false on any failure (an older server, offline, the
+     * demo account), so with the feature off the player is exactly as before.
+     */
+    private val _speakersOffered = MutableStateFlow(false)
+    val speakersOffered: StateFlow<Boolean> = _speakersOffered.asStateFlow()
+
+    /** The speaker that has a book, if any; the screen compares its media id with [speakerModeFor]. */
+    val speakerMode: StateFlow<SpeakerMode?> = speakerSession.mode
+    val speakerError: StateFlow<String?> = speakerSession.error
+
+    private val _speakerPicker = MutableStateFlow<SpeakerPickerState>(SpeakerPickerState.Loading)
+    val speakerPicker: StateFlow<SpeakerPickerState> = _speakerPicker.asStateFlow()
+
+    /** [mode] if it is this screen's book on the speaker, else null. */
+    fun speakerModeFor(mode: SpeakerMode?): SpeakerMode? = mode?.takeIf { it.mediaId == playerMediaId }
+
+    /** The picker opened: ask the server which speakers Music Assistant has. */
+    fun loadSpeakers() {
+        _speakerPicker.value = SpeakerPickerState.Loading
+        viewModelScope.launch {
+            _speakerPicker.value = speakerPickerState(speakerSession.listSpeakers())
+        }
+    }
+
+    /** Hand this book to [player]. See [SpeakerSession.castToSpeaker] for the order of things. */
+    fun playOnSpeaker(player: SpeakerPlayerDto) {
+        val target = speakerTarget() ?: return
+        speakerSession.castToSpeaker(
+            target = target,
+            player = player,
+            handOff = { knownMs -> flushForSpeakerHandOff(knownMs) },
+            resumeLocal = { withContext(kotlinx.coroutines.Dispatchers.Main.immediate) { controller?.play() } },
+        )
+    }
+
+    /** "This phone": stop the speaker and carry on here (AudioPlayerService applies the position). */
+    fun returnToPhone() {
+        if (speakerSession.modeFor(playerMediaId) != null) speakerSession.returnToPhone()
+    }
+
+    fun setSpeakerVolume(volume: Int) {
+        if (speakerSession.modeFor(playerMediaId) != null) speakerSession.setVolume(volume)
+    }
+
+    fun clearSpeakerError() = speakerSession.clearError()
+
+    /** The player screen is (or is not) showing: the speaker is polled every 5 s, or every 30 s. */
+    fun setSpeakerObserved(observed: Boolean) = speakerSession.setObserved(observed)
+
+    private fun speakerTarget(): SpeakerTarget? {
+        val durationS = _durationMs.value / 1000.0
+        _standaloneAudio.value?.let { audio ->
+            return SpeakerTarget(standaloneMediaId(audio), audio.id, "audiobook", audio.id, durationS)
+        }
+        val pair = _pair.value ?: return null
+        return SpeakerTarget(MediaId.Pair(pair.id).value, pair.audiobookId, "pair", pair.id, durationS)
+    }
+
+    /**
+     * The hand-off's flush: pause the phone, then write its position through the
+     * ordinary save path and **return only once the write is done** — Music
+     * Assistant resumes from the server's copy, and the last heartbeat may be 30
+     * s old (docs/position-sync-contract.md, "Playing on a speaker").
+     *
+     * The one position write this screen makes besides [saveBookmark], and the
+     * reason it is here rather than in AudioPlayerService: the speaker must not
+     * be asked to play until this write has landed, so it has to be awaited, and
+     * the service's writes are fire-and-forget. The speaker gate is already
+     * closed when this runs, so the service's own write for this pause is
+     * suppressed and this is the only one. A user command, so it claims the
+     * format, and a session boundary, so it logs.
+     *
+     * [knownPositionMs] is set when one speaker is swapped for another: the
+     * first speaker's position, which the phone's player has not been moved to
+     * yet. Nothing is written when the restore has not happened and nothing has
+     * played, since the phone then knows no position the server lacks.
+     */
+    private suspend fun flushForSpeakerHandOff(knownPositionMs: Long?): HandOff {
+        val (positionMs, wasPlaying) = withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+            val ctrl = controller
+            val playing = ctrl?.isPlaying == true
+            ctrl?.pause()
+            val pos = knownPositionMs ?: when {
+                pendingSeekPosition >= 0 -> pendingSeekPosition
+                ctrl != null && ctrl.isConnected -> ctrl.currentPosition
+                else -> _positionMs.value
+            }
+            pos to playing
+        }
+        if (knownPositionMs == null && !bookmarkLoaded && !wasPlaying) return HandOff(positionMs, wasPlaying)
+        val standalone = _standaloneAudio.value
+        if (standalone != null) {
+            repository.savePlaybackPositionStandalone(
+                audiobookId = standalone.id,
+                audioPositionMs = positionMs.toInt(),
+                claimFormat = true,
+                pushToServer = true,
+                durationMs = _durationMs.value.takeIf { it > 0 },
+            )
+        } else {
+            repository.savePlaybackPosition(
+                pairId = pairId,
+                audioPositionMs = positionMs.toInt(),
+                appendToLog = true,
+                claimFormat = true,
+                pushToServer = true,
+            )
+        }
+        _positionMs.value = positionMs
+        return HandOff(positionMs, wasPlaying)
+    }
 
     private val _pair = MutableStateFlow<BookPairEntity?>(null)
     val pair = _pair.asStateFlow()
@@ -419,6 +553,7 @@ class PlayerViewModel @Inject constructor(
 
     init {
         observeCastFailure()
+        viewModelScope.launch { _speakersOffered.value = speakerSession.isOffered() }
         // Check for process-local sentence sync position (bypasses server race condition)
         val pendingSeek = SyncState.pendingAudioSeekMs
         if (pendingSeek > 0) {
@@ -820,6 +955,16 @@ class PlayerViewModel @Inject constructor(
         positionPollingJob = viewModelScope.launch {
             while (true) {
                 delay(500)
+                // A speaker has this book: show where it is, not the phone's
+                // paused clock (issue #966). Still writes nothing.
+                val onSpeaker = speakerSession.modeFor(playerMediaId)
+                if (onSpeaker != null) {
+                    speakerSession.positionMsFor(playerMediaId)?.let { _positionMs.value = it }
+                    _isPlaying.value = onSpeaker.isPlaying
+                    if (onSpeaker.durationS > 0) _durationMs.value = (onSpeaker.durationS * 1000).toLong()
+                    updateCurrentChapterIndex(_positionMs.value)
+                    continue
+                }
                 val ctrl = controller ?: continue
                 if (ctrl.isConnected) {
                     // While the restore seek is parked (issue #706) the
@@ -884,6 +1029,11 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun togglePlayback() {
+        // On a speaker, play/pause is the speaker's (issue #966).
+        if (speakerSession.modeFor(playerMediaId) != null) {
+            speakerSession.togglePlayPause()
+            return
+        }
         val ctrl = controller ?: return
         if (ctrl.isPlaying) {
             announceUserPause(ctrl)
@@ -900,6 +1050,12 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun seekTo(positionMs: Long) {
+        // On a speaker, a seek (and so a chapter skip) is one `seek` command.
+        if (speakerSession.modeFor(playerMediaId) != null) {
+            speakerSession.seekTo(positionMs / 1000.0)
+            _positionMs.value = positionMs
+            return
+        }
         // Ignored while the restore seek is parked (issue #706): the parked
         // seek would override it at STATE_READY anyway, and a skip computed
         // from the buffering controller's 0 is not a position at all.
@@ -947,12 +1103,20 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun skipForward() {
+        if (speakerSession.modeFor(playerMediaId) != null) {
+            speakerSession.skipBy(PlaybackOffsets.SKIP_MS / 1000.0)
+            return
+        }
         val ctrl = controller ?: return
         if (pendingSeekPosition >= 0) return  // see seekTo (issue #706)
         seekTo(PlaybackOffsets.skipForwardPosition(ctrl.currentPosition, ctrl.duration))
     }
 
     fun skipBackward() {
+        if (speakerSession.modeFor(playerMediaId) != null) {
+            speakerSession.skipBy(-PlaybackOffsets.SKIP_MS / 1000.0)
+            return
+        }
         val ctrl = controller ?: return
         if (pendingSeekPosition >= 0) return  // see seekTo (issue #706)
         seekTo(PlaybackOffsets.skipBackPosition(ctrl.currentPosition))
@@ -1111,6 +1275,10 @@ class PlayerViewModel @Inject constructor(
      *   silently inheriting whatever the last one happened to use.
      */
     private fun saveBookmark(appendToLog: Boolean = false, claimFormat: Boolean) {
+        // A Music Assistant speaker has this book (issue #966): its provider is
+        // the only writer, and this screen's position is the speaker's, shown,
+        // not ours to save. Covers the teardown flush in onCleared.
+        if (speakerSession.suppressesWritesFor(playerMediaId)) return
         if (isStandalone) {
             // Write gate (issue #142): no save until the restore has been
             // *attempted* — a save issued first would write ~0 with a fresh
