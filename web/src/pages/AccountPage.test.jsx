@@ -20,10 +20,11 @@ import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH, PASSWORD_POLICY_MESSAGE } fro
  * the session.
  */
 
-const { deleteAccountMock, changePasswordMock, getApiKeysMock } = vi.hoisted(() => ({
+const { deleteAccountMock, changePasswordMock, getApiKeysMock, getSpeakerConnectionMock } = vi.hoisted(() => ({
     deleteAccountMock: vi.fn(),
     changePasswordMock: vi.fn(),
     getApiKeysMock: vi.fn(),
+    getSpeakerConnectionMock: vi.fn(),
 }))
 
 vi.mock('../api', () => ({
@@ -33,6 +34,12 @@ vi.mock('../api', () => ({
     getApiKeys: getApiKeysMock,
     createApiKey: vi.fn(),
     revokeApiKey: vi.fn(),
+    // Speakers ("Play on speaker") reads this person's status on mount.
+    getSpeakerConnection: getSpeakerConnectionMock,
+    connectSpeakers: vi.fn(),
+    setSpeakersEnabled: vi.fn(),
+    disconnectSpeakers: vi.fn(),
+    speakerErrorMessage: (err) => err?.message,
 }))
 
 beforeEach(() => {
@@ -40,6 +47,8 @@ beforeEach(() => {
     changePasswordMock.mockReset()
     getApiKeysMock.mockReset()
     getApiKeysMock.mockResolvedValue([])
+    getSpeakerConnectionMock.mockReset()
+    getSpeakerConnectionMock.mockResolvedValue({ available: false, enabled: false, connected: false })
     vi.restoreAllMocks()
 })
 
@@ -372,6 +381,14 @@ describe('AccountPage — demo account (issue #963)', () => {
         expect(screen.queryByTestId('connected-apps')).toBeNull()
         expect(getApiKeysMock).not.toHaveBeenCalled()
     })
+
+    it('offers no speakers section, and does not ask for its status', async () => {
+        getSpeakerConnectionMock.mockResolvedValue({ available: true, enabled: false, connected: false })
+        renderPage({ user: demo })
+        await new Promise((r) => setTimeout(r, 0))
+        expect(screen.queryByTestId('speaker-connection')).toBeNull()
+        expect(getSpeakerConnectionMock).not.toHaveBeenCalled()
+    })
 })
 
 // Issue #966: per-user API keys for a headless client such as Music Assistant.
@@ -382,5 +399,23 @@ describe('AccountPage — connected apps (issue #966)', () => {
         expect(screen.getByRole('heading', { name: /connected apps/i })).toBeInTheDocument()
         await waitFor(() => expect(getApiKeysMock).toHaveBeenCalledTimes(1))
         expect(await screen.findByText(/no connected apps yet/i)).toBeInTheDocument()
+    })
+})
+
+// Play on speaker, per person: shown only when the admin made it available.
+describe('AccountPage — speakers', () => {
+    it('shows the speakers section, switched off, when the server offers it', async () => {
+        getSpeakerConnectionMock.mockResolvedValue({ available: true, enabled: false, connected: false })
+        renderPage()
+        expect(await screen.findByTestId('speaker-connection')).toBeInTheDocument()
+        expect(screen.getByRole('heading', { name: 'Speakers' })).toBeInTheDocument()
+        expect(screen.getByLabelText('Play on speaker')).not.toBeChecked()
+    })
+
+    it('shows nothing when the server does not offer it', async () => {
+        renderPage()
+        await waitFor(() => expect(getSpeakerConnectionMock).toHaveBeenCalled())
+        await new Promise((r) => setTimeout(r, 0))
+        expect(screen.queryByTestId('speaker-connection')).toBeNull()
     })
 })

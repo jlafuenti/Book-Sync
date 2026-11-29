@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { deleteAccount } from '../api'
 import ChangePasswordForm from '../components/ChangePasswordForm'
 import ConnectedApps from '../components/ConnectedApps'
+import SpeakerConnection from '../components/SpeakerConnection'
 import { COMMUNITY_DISCORD_URL } from '../lib/community'
 import { isDemoUser } from '../roles'
 import { useTourAnchor, useTourScreen, TourAnchors, TourScreens } from '../tour/anchors'
@@ -134,6 +135,10 @@ export default function AccountPage({ user, onAccountDeleted, onPasswordChanged 
                         </ChangePasswordForm>
                     )}
                 </div>
+
+                {/* Play on speaker, per person: their own switch and Music Assistant
+                    token. Renders nothing unless an admin made it available. */}
+                <SpeakerConnection user={user} />
 
                 {/* Issue #966: API keys for a headless client such as Music Assistant. */}
                 <ConnectedApps user={user} />

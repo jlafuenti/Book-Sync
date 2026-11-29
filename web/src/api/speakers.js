@@ -3,7 +3,8 @@
  *
  * Every call goes to Tandem's server, which talks to Music Assistant for us:
  * MA is plain HTTP on the LAN, this app is HTTPS, and MA's token stays on the
- * server. Failures throw an Error whose message is the server's stable
+ * server. The token is each person's own, saved through `connectSpeakers`
+ * from the Account page; the server never sends it back. Failures throw an Error whose message is the server's stable
  * `detail` code (`speaker_account_not_linked`, ...); `speakerErrorMessage`
  * turns one into words.
  */
@@ -42,21 +43,61 @@ export async function speakerCommand(playerId, action, args = {}) {
     return jsonOrThrow(resp, 'speaker_error');
 }
 
-/** Admin: check a Music Assistant URL and token from the server. */
-export async function testMusicAssistantConnection(url, token = '') {
+/** Admin: check that a Music Assistant address answers (no token involved). */
+export async function testMusicAssistantConnection(url) {
     if (!url) throw new Error('URL is required');
-    // POST with a body: the token is long-lived and a URL lands in the access log (issue #284).
     const resp = await fetchWithAuth(`${API_BASE}/settings/test-music-assistant`, {
         method: 'POST',
-        body: JSON.stringify({ url, token }),
+        body: JSON.stringify({ url }),
     });
+    return jsonOrThrow(resp, `HTTP ${resp.status}`);
+}
+
+const CONNECTION = `${API_BASE}/speakers/connection`;
+
+/** `{available, enabled, connected}` for the signed-in person. No Music Assistant call. */
+export async function getSpeakerConnection() {
+    const resp = await fetchWithAuth(CONNECTION);
+    return jsonOrThrow(resp, `HTTP ${resp.status}`);
+}
+
+/**
+ * Save this person's own Music Assistant token; the server checks it first.
+ * Resolves to the status plus what the check found; rejects with the server's
+ * reason when the token is refused (nothing is stored then).
+ */
+export async function connectSpeakers(token) {
+    // PUT with a body: the token is long-lived and a URL lands in the access log (issue #284).
+    const resp = await fetchWithAuth(CONNECTION, {
+        method: 'PUT',
+        body: JSON.stringify({ token }),
+    });
+    return jsonOrThrow(resp, `HTTP ${resp.status}`);
+}
+
+/** Switch Play on speaker on or off for this person; the token is kept either way. */
+export async function setSpeakersEnabled(enabled) {
+    const resp = await fetchWithAuth(CONNECTION, {
+        method: 'PATCH',
+        body: JSON.stringify({ enabled: !!enabled }),
+    });
+    return jsonOrThrow(resp, `HTTP ${resp.status}`);
+}
+
+/** Forget this person's Music Assistant token. */
+export async function disconnectSpeakers() {
+    const resp = await fetchWithAuth(CONNECTION, { method: 'DELETE' });
     return jsonOrThrow(resp, `HTTP ${resp.status}`);
 }
 
 const SPEAKER_ERRORS = {
     speakers_not_configured: 'Speakers are not set up on this server.',
     speaker_unreachable: 'Could not reach Music Assistant. Check that it is running.',
-    speaker_auth_failed: 'Music Assistant refused the server’s token. Ask your admin to check it.',
+    speaker_auth_failed:
+        'Music Assistant refused your Music Assistant token. Connect a new one on your Account page.',
+    speaker_not_connected:
+        'Your Music Assistant account is not connected any more. Connect it again on your Account page.',
+    speaker_disabled: 'Play on speaker is switched off for your account. Turn it on from your Account page.',
     speaker_url_rejected: 'The Music Assistant address is not allowed. Ask your admin to check it.',
     speaker_provider_missing: 'Music Assistant has no Tandem provider installed yet.',
     speaker_provider_unavailable: 'Your Tandem provider in Music Assistant is not available right now.',

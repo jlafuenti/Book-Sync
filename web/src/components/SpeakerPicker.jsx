@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { getSettings, getSpeakers, speakerErrorMessage } from '../api'
+import { getSpeakerConnection, getSpeakers, speakerErrorMessage } from '../api'
 import { useAudioPlayer } from '../contexts/AudioPlayerContext'
 import { useAuth } from '../contexts/AuthContext'
 import { isDemoUser } from '../roles'
@@ -10,12 +10,14 @@ const STATE_LABEL = { playing: 'Playing', paused: 'Paused', idle: 'Idle' }
  * "Play on speaker": a toolbar button in the full player that lists the
  * Music Assistant speakers the server can reach, plus "This device".
  *
- * Offered only when the server reports Music Assistant configured (the
- * non-secret `music_assistant_configured` setting every role may read) and
- * never to the demo account, whose public visitors must not drive real
- * speakers — the server refuses it too. The list itself comes from
- * `GET /api/speakers` when the picker opens, so nothing contacts Music
- * Assistant until someone asks.
+ * Offered only when `GET /api/speakers/connection` says all three: the admin
+ * made it available, this person switched it on, and this person connected
+ * their own Music Assistant token (Account page). Switched off, the player is
+ * exactly as it was before this feature: no button, no speaker calls. Never
+ * offered to the demo account, whose public visitors must not drive real
+ * speakers; the server refuses it too. That status call reads Tandem's
+ * database only; the list comes from `GET /api/speakers` when the picker
+ * opens, so nothing contacts Music Assistant until someone asks.
  *
  * The hand-off and the way back are the player context's
  * (`castToSpeaker`, `returnToDevice`): the position rules live there.
@@ -32,8 +34,10 @@ export default function SpeakerPicker() {
         if (demo) return undefined
         let cancelled = false
         Promise.resolve()
-            .then(() => getSettings())
-            .then((s) => { if (!cancelled) setOffered(s?.music_assistant_configured === true) })
+            .then(() => getSpeakerConnection())
+            .then((c) => {
+                if (!cancelled) setOffered(c?.available === true && c?.enabled === true && c?.connected === true)
+            })
             .catch(() => { if (!cancelled) setOffered(false) })
         return () => { cancelled = true }
     }, [demo])

@@ -4,17 +4,21 @@ import SpeakerPicker from './SpeakerPicker'
 import { AuthProvider } from '../contexts/AuthContext'
 
 // "Play on speaker": the picker in the full player. Offered only when the
-// server says Music Assistant is configured, never to the demo account.
+// admin made it available AND this person switched it on AND connected their
+// own Music Assistant token; never to the demo account.
 
 const m = vi.hoisted(() => ({
-    getSettings: vi.fn(),
+    getSpeakerConnection: vi.fn(),
     getSpeakers: vi.fn(),
     player: null,
 }))
 
 vi.mock('../api', async (importOriginal) => {
     const actual = await importOriginal()
-    return { ...actual, getSettings: m.getSettings, getSpeakers: m.getSpeakers }
+    return {
+        ...actual, getSpeakers: m.getSpeakers,
+        getSpeakerConnection: m.getSpeakerConnection,
+    }
 })
 
 vi.mock('../contexts/AudioPlayerContext', () => ({
@@ -48,7 +52,7 @@ function renderAs(role = 'user') {
 }
 
 beforeEach(() => {
-    m.getSettings.mockReset().mockResolvedValue({ music_assistant_configured: true })
+    m.getSpeakerConnection.mockReset().mockResolvedValue({ available: true, enabled: true, connected: true })
     m.getSpeakers.mockReset().mockResolvedValue({ configured: true, players: PLAYERS })
     m.player = basePlayer()
 })
@@ -56,22 +60,29 @@ beforeEach(() => {
 const button = () => screen.findByRole('button', { name: 'Play on speaker' })
 
 describe('SpeakerPicker gating', () => {
-    it('shows the button when speakers are configured', async () => {
+    it('shows the button when available, switched on and connected', async () => {
         renderAs()
         expect(await button()).toBeInTheDocument()
+        expect(m.getSpeakers).not.toHaveBeenCalled() // nothing contacts Music Assistant until it opens
     })
 
-    it('hides it when the server has no Music Assistant', async () => {
-        m.getSettings.mockResolvedValue({ music_assistant_configured: false })
+    it.each([
+        ['the server has no Music Assistant', { available: false, enabled: true, connected: true }],
+        ['the person has it switched off', { available: true, enabled: false, connected: true }],
+        ['the person has not connected a token', { available: true, enabled: true, connected: false }],
+    ])('hides it when %s', async (_why, status) => {
+        m.getSpeakerConnection.mockResolvedValue(status)
         renderAs()
-        await waitFor(() => expect(m.getSettings).toHaveBeenCalled())
+        await waitFor(() => expect(m.getSpeakerConnection).toHaveBeenCalled())
+        await new Promise((r) => setTimeout(r, 0))
         expect(screen.queryByRole('button', { name: 'Play on speaker' })).toBeNull()
+        expect(m.getSpeakers).not.toHaveBeenCalled()
     })
 
-    it('hides it when settings cannot be read', async () => {
-        m.getSettings.mockRejectedValue(new Error('nope'))
+    it('hides it when the connection cannot be read', async () => {
+        m.getSpeakerConnection.mockRejectedValue(new Error('nope'))
         renderAs()
-        await waitFor(() => expect(m.getSettings).toHaveBeenCalled())
+        await waitFor(() => expect(m.getSpeakerConnection).toHaveBeenCalled())
         expect(screen.queryByRole('button', { name: 'Play on speaker' })).toBeNull()
     })
 
@@ -79,7 +90,7 @@ describe('SpeakerPicker gating', () => {
         renderAs('demo')
         await new Promise((r) => setTimeout(r, 0))
         expect(screen.queryByRole('button', { name: 'Play on speaker' })).toBeNull()
-        expect(m.getSettings).not.toHaveBeenCalled()
+        expect(m.getSpeakerConnection).not.toHaveBeenCalled()
     })
 })
 

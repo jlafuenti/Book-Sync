@@ -60,15 +60,63 @@ describe('speaker api', () => {
         await expect(playOnSpeaker('kitchen', 7)).rejects.toThrow('speaker_account_not_linked')
     })
 
-    it('tests a Music Assistant connection with the token in the body', async () => {
+    it('tests a Music Assistant address, with no token', async () => {
         const fetchMock = vi.fn().mockResolvedValue(okJson({ success: true }))
         vi.stubGlobal('fetch', fetchMock)
         const { testMusicAssistantConnection } = await import('../api')
-        await testMusicAssistantConnection('http://192.0.2.20:8095', 'tok')
+        await testMusicAssistantConnection('http://192.0.2.20:8095')
         const [url, opts] = fetchMock.mock.calls[0]
         expect(url).toBe('/api/settings/test-music-assistant')
-        expect(url).not.toContain('tok')
-        expect(JSON.parse(opts.body)).toEqual({ url: 'http://192.0.2.20:8095', token: 'tok' })
+        expect(JSON.parse(opts.body)).toEqual({ url: 'http://192.0.2.20:8095' })
+    })
+
+    it('reads this person\'s connection', async () => {
+        const fetchMock = vi.fn().mockResolvedValue(okJson({ available: true, enabled: false, connected: false }))
+        vi.stubGlobal('fetch', fetchMock)
+        const { getSpeakerConnection } = await import('../api')
+        expect(await getSpeakerConnection()).toEqual({ available: true, enabled: false, connected: false })
+        expect(fetchMock.mock.calls[0][0]).toBe('/api/speakers/connection')
+    })
+
+    it('connects a token with PUT, the token in the body only', async () => {
+        const fetchMock = vi.fn().mockResolvedValue(okJson({ connected: true }))
+        vi.stubGlobal('fetch', fetchMock)
+        const { connectSpeakers } = await import('../api')
+        await connectSpeakers('ma-example-token')
+        const [url, opts] = fetchMock.mock.calls[0]
+        expect(url).toBe('/api/speakers/connection')
+        expect(url).not.toContain('ma-example-token')
+        expect(opts.method).toBe('PUT')
+        expect(JSON.parse(opts.body)).toEqual({ token: 'ma-example-token' })
+    })
+
+    it('shows the server reason when a token is refused', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+            ok: false, status: 400, json: async () => ({ detail: 'Music Assistant refused the token.' }),
+        }))
+        const { connectSpeakers } = await import('../api')
+        await expect(connectSpeakers('x')).rejects.toThrow('Music Assistant refused the token.')
+    })
+
+    it('switches the feature on and off with PATCH', async () => {
+        const fetchMock = vi.fn().mockResolvedValue(okJson({ enabled: true }))
+        vi.stubGlobal('fetch', fetchMock)
+        const { setSpeakersEnabled } = await import('../api')
+        await setSpeakersEnabled(true)
+        const [url, opts] = fetchMock.mock.calls[0]
+        expect(url).toBe('/api/speakers/connection')
+        expect(opts.method).toBe('PATCH')
+        expect(JSON.parse(opts.body)).toEqual({ enabled: true })
+    })
+
+    it('disconnects with DELETE', async () => {
+        const fetchMock = vi.fn().mockResolvedValue(okJson({ connected: false }))
+        vi.stubGlobal('fetch', fetchMock)
+        const { disconnectSpeakers } = await import('../api')
+        await disconnectSpeakers()
+        const [url, opts] = fetchMock.mock.calls[0]
+        expect(url).toBe('/api/speakers/connection')
+        expect(opts.method).toBe('DELETE')
     })
 
     it('needs a url to test', async () => {
@@ -85,6 +133,14 @@ describe('speakerErrorMessage', () => {
         expect(speakerErrorMessage(new Error('speaker_provider_missing'))).toMatch(/Tandem provider/i)
         expect(speakerErrorMessage(new Error('speaker_unreachable'))).toMatch(/reach/i)
         expect(speakerErrorMessage(new Error('speaker_unavailable'))).toMatch(/available/i)
+    })
+
+    it('explains a token removed or a switch turned off mid-session', async () => {
+        const { speakerErrorMessage } = await import('./speakers')
+        expect(speakerErrorMessage(new Error('speaker_not_connected'))).toMatch(/Account page/)
+        expect(speakerErrorMessage(new Error('speaker_disabled'))).toMatch(/Account page/)
+        // The token is the person's own now, not the server's.
+        expect(speakerErrorMessage(new Error('speaker_auth_failed'))).toMatch(/your Music Assistant token/i)
     })
 
     it('falls back to a generic message for anything else', async () => {

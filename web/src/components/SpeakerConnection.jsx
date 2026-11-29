@@ -1,0 +1,149 @@
+import React, { useEffect, useState } from 'react'
+import {
+    connectSpeakers, disconnectSpeakers, getSpeakerConnection, setSpeakersEnabled, speakerErrorMessage,
+} from '../api'
+import { isDemoUser } from '../roles'
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
+
+function summary(r) {
+    const found = `Connected to Music Assistant ${r.server_version || ''}: ${plural(r.player_count, 'player')}, `
+        + `${plural(r.tandem_provider_count, 'Tandem provider')}.`
+    if (r.linked) return found
+    return `${found} ${speakerErrorMessage(new Error(r.link_code))}`
+}
+
+/**
+ * Speakers on the Account page: this person's own "Play on speaker".
+ *
+ * Shown only when an admin has made the feature available on this server, and
+ * never to the demo account (the server refuses it too). It leads with the
+ * person's own switch, off by default; the token controls appear once it is
+ * on. The token is the person's own Music Assistant long-lived token, checked
+ * by the server before it is stored, and never sent back: the field always
+ * starts empty. Switching off keeps the token, so switching on again is one
+ * click; connecting a token does not switch the feature on by itself.
+ */
+export default function SpeakerConnection({ user }) {
+    const isDemo = isDemoUser(user)
+    const [status, setStatus] = useState(null)
+    const [token, setToken] = useState('')
+    const [busy, setBusy] = useState(false)
+    const [error, setError] = useState('')
+    const [result, setResult] = useState('')
+
+    useEffect(() => {
+        if (isDemo) return undefined
+        let cancelled = false
+        Promise.resolve()
+            .then(() => getSpeakerConnection())
+            .then((s) => { if (!cancelled) setStatus(s || null) })
+            .catch(() => { if (!cancelled) setStatus(null) })
+        return () => { cancelled = true }
+    }, [isDemo])
+
+    if (isDemo || !status?.available) return null
+
+    const run = async (fn) => {
+        setBusy(true)
+        setError('')
+        try {
+            await fn()
+        } catch (err) {
+            setError(err.message)
+        } finally {
+            setBusy(false)
+        }
+    }
+
+    const toggle = (e) => {
+        const enabled = e.target.checked
+        setResult('')
+        run(async () => setStatus(await setSpeakersEnabled(enabled)))
+    }
+
+    const connect = (e) => {
+        e.preventDefault()
+        const value = token.trim()
+        if (!value || busy) return
+        setResult('')
+        run(async () => {
+            const r = await connectSpeakers(value)
+            setToken('')
+            setStatus({ available: r.available, enabled: r.enabled, connected: r.connected })
+            setResult(summary(r))
+        })
+    }
+
+    const disconnect = () => {
+        setResult('')
+        run(async () => setStatus(await disconnectSpeakers()))
+    }
+
+    return (
+        <>
+            <h2 style={{ fontSize: '1rem' }}>Speakers</h2>
+            <div className="card" data-testid="speaker-connection" style={{ padding: 16, marginBottom: 24 }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
+                    <input
+                        type="checkbox"
+                        checked={!!status.enabled}
+                        disabled={busy}
+                        onChange={toggle}
+                    />
+                    Play on speaker
+                </label>
+                <p style={{ fontSize: '0.9rem', marginTop: 6, marginBottom: 12, color: 'var(--text-muted)' }}>
+                    Hand the audiobook you are listening to over to a speaker that Music Assistant
+                    plays to, from the full player.
+                </p>
+
+                {error && <div className="alert alert-error">{error}</div>}
+
+                {status.enabled && (
+                    <>
+                        <div style={{ fontSize: '0.9rem', marginBottom: 8 }}>
+                            Music Assistant:{' '}
+                            <strong>{status.connected ? 'Connected' : 'Not connected'}</strong>
+                        </div>
+                        {result && <div className="alert alert-success">{result}</div>}
+                        <form onSubmit={connect}>
+                            <div className="form-group">
+                                <label htmlFor="ma-user-token">Music Assistant token</label>
+                                <input
+                                    id="ma-user-token"
+                                    type="password"
+                                    className="form-input"
+                                    autoComplete="off"
+                                    placeholder={status.connected ? 'Paste a new token to replace it' : ''}
+                                    value={token}
+                                    onChange={(e) => setToken(e.target.value)}
+                                />
+                                <div style={{ color: 'var(--text-muted)', fontSize: '0.8rem', marginTop: 4 }}>
+                                    In Music Assistant, open your profile and create a long-lived token,
+                                    then paste it here. Music Assistant also needs the Tandem provider set
+                                    up with an API key of yours (Connected apps, below).
+                                </div>
+                            </div>
+                            <div style={{ display: 'flex', gap: 8 }}>
+                                <button type="submit" className="btn btn-primary" disabled={!token.trim() || busy}>
+                                    {busy ? 'Checking…' : 'Connect'}
+                                </button>
+                                {status.connected && (
+                                    <button
+                                        type="button"
+                                        className="btn btn-secondary"
+                                        disabled={busy}
+                                        onClick={disconnect}
+                                    >
+                                        Disconnect
+                                    </button>
+                                )}
+                            </div>
+                        </form>
+                    </>
+                )}
+            </div>
+        </>
+    )
+}
