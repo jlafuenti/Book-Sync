@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
@@ -71,7 +72,13 @@ import com.booksync.player.speaker.SpeakerMode
 import com.booksync.player.speaker.SpeakerPickerState
 import com.booksync.player.speaker.SpeakerSession
 import com.booksync.player.speaker.SpeakerTarget
+import com.booksync.player.speaker.speakerButtonEnabled
 import com.booksync.player.speaker.speakerPickerState
+import com.booksync.player.speaker.speakerStateLabel
+import com.booksync.player.speaker.speakerStatusLine
+import com.booksync.player.speaker.speakerTransportEnabled
+import androidx.lifecycle.compose.LifecycleStartEffect
+import kotlin.math.roundToInt
 import com.booksync.player.playbackFailureFor
 import com.booksync.player.toUri
 import com.booksync.ui.theme.Tandem
@@ -1429,6 +1436,20 @@ fun PlayerScreen(
     val downloadProgress   by viewModel.downloadProgress.collectAsState()
     val downloadError      by viewModel.downloadError.collectAsState()
     val playbackFailure    by viewModel.playbackError.collectAsState()
+    // Play on Music Assistant speakers (issue #966). With the feature off,
+    // speakersOffered stays false and no speaker mode exists, so everything
+    // below that reads these is exactly as it was.
+    val speakersOffered    by viewModel.speakersOffered.collectAsState()
+    val anySpeakerMode     by viewModel.speakerMode.collectAsState()
+    val speakerError       by viewModel.speakerError.collectAsState()
+    val speakerPicker      by viewModel.speakerPicker.collectAsState()
+    val speakerMode        = viewModel.speakerModeFor(anySpeakerMode)
+
+    // Poll the speaker every 5 s while this screen is showing, slowly otherwise.
+    LifecycleStartEffect(Unit) {
+        viewModel.setSpeakerObserved(true)
+        onStopOrDispose { viewModel.setSpeakerObserved(false) }
+    }
 
     // Reports to the walkthrough that this pair's player is open, paused at
     // the synced sentence (issue #597 Track B, `TourStep` "player_paused").
@@ -1454,11 +1475,16 @@ fun PlayerScreen(
     // Issue #171: an undownloaded book streams, so "downloaded" is no longer the
     // question the transport controls should be asking. The rules are pure and
     // live in PlayerTransportState.kt — Compose is not unit-testable here.
-    val transportEnabled = transportEnabled(isDownloaded, isOnline, isCasting)
+    val localTransportEnabled = transportEnabled(isDownloaded, isOnline, isCasting)
+    // On a speaker (issue #966) the transport drives the speaker through the
+    // server: it needs the connection, not the download.
+    val transportEnabled = speakerMode?.let { speakerTransportEnabled(it, isOnline) } ?: localTransportEnabled
     // Issue #706: until a streamed book is ready, the restore seek is parked and
     // the player is at 0. Play stays available (ExoPlayer holds it and the
     // parked seek lands first); anything that seeks waits.
-    val seekEnabled = transportEnabled && !loading
+    val seekEnabled = transportEnabled && (speakerMode != null || !loading)
+    // Speed and the sleep timer are the phone's player's; a speaker plays at 1×.
+    val phoneOnlyEnabled = transportEnabled && speakerMode == null
     val canCast          = castAvailable(isDownloaded)
     val downloadHint     = downloadHintMessage(isDownloaded, isOnline)
 
@@ -1523,8 +1549,24 @@ fun PlayerScreen(
                                 }
                             ),
                     )
-                    // Switch to Reader (not available for standalone audiobooks — no paired ebook)
-                    if (!isStandalone) {
+                    // Play on Music Assistant speakers (issue #966): an extra choice
+                    // next to Cast, never instead of it. Shown only when the server
+                    // says the admin made it available and this person switched it
+                    // on and connected; otherwise nothing here changes.
+                    if ((speakersOffered || speakerMode != null) && (pair != null || standaloneAudio != null)) {
+                        SpeakerPickerButton(
+                            mode = speakerMode,
+                            enabled = speakerMode != null || speakerButtonEnabled(loading, isCasting, isOnline),
+                            picker = speakerPicker,
+                            onOpen = { viewModel.loadSpeakers() },
+                            onChoose = { viewModel.playOnSpeaker(it) },
+                            onThisPhone = { viewModel.returnToPhone() },
+                        )
+                    }
+                    // Switch to Reader (not available for standalone audiobooks — no paired ebook).
+                    // Neither it nor read-along while a speaker has the book: both would
+                    // start this phone writing (or playing) alongside the speaker.
+                    if (!isStandalone && speakerMode == null) {
                         IconButton(
                             onClick = { viewModel.stopAndSave(); onSwitchToReader(positionMs) },
                             modifier = Modifier.tourAnchor(TourAnchor.PlayerSwitchToReader),
@@ -1701,6 +1743,35 @@ fun PlayerScreen(
                 }
             }
 
+            // ── Music Assistant speaker (issue #966) ─────────────────────────
+            speakerMode?.let { mode ->
+                Spacer(Modifier.height(10.dp))
+                SpeakerModeCard(
+                    mode = mode,
+                    enabled = transportEnabled,
+                    onThisPhone = { viewModel.returnToPhone() },
+                    onVolume = { viewModel.setSpeakerVolume(it) },
+                )
+            }
+            speakerError?.takeIf { speakersOffered || speakerMode != null }?.let { message ->
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(Tandem.shapes.input)
+                        .background(colors.statusError.copy(alpha = 0.15f))
+                        .padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Default.Warning, null, tint = colors.statusError, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.size(8.dp))
+                    Text(message, color = colors.statusError, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    IconButton(onClick = { viewModel.clearSpeakerError() }, modifier = Modifier.size(24.dp)) {
+                        Icon(Icons.Default.Close, "Dismiss", tint = colors.statusError, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+
             // ── Playback failure (issue #475) ────────────────────────────────
             // Sits directly above the transport, because the transport is what
             // the listener is staring at when nothing happens. It used to stay
@@ -1844,7 +1915,7 @@ fun PlayerScreen(
                 ) {
                     // Loading ring around the play icon (issue #706); the
                     // button itself stays pressable.
-                    if (loading) {
+                    if (if (speakerMode != null) speakerMode.connecting else loading) {
                         CircularProgressIndicator(
                             modifier = Modifier.fillMaxSize().semantics { contentDescription = "Loading" },
                             color = Color.White,
@@ -1887,7 +1958,7 @@ fun PlayerScreen(
                     modifier = Modifier
                         .clip(Tandem.shapes.pill)
                         .background(colors.bgCard)
-                        .clickable(enabled = transportEnabled) { viewModel.cycleSpeed() }
+                        .clickable(enabled = phoneOnlyEnabled) { viewModel.cycleSpeed() }
                         .padding(horizontal = 18.dp, vertical = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -1897,7 +1968,7 @@ fun PlayerScreen(
                 Spacer(Modifier.width(24.dp))
 
                 // Sleep timer icon — tinted when active
-                IconButton(onClick = { showSleepSheet = true }, enabled = transportEnabled) {
+                IconButton(onClick = { showSleepSheet = true }, enabled = phoneOnlyEnabled) {
                     Icon(
                         Icons.Default.NightsStay,
                         "Sleep timer",
@@ -2157,3 +2228,156 @@ internal fun historyDeviceSuffix(deviceName: String?, deviceId: String?): String
     return if (label.isNullOrBlank()) "" else " · from $label"
 }
 
+
+
+/**
+ * The speaker button and its menu (issue #966): "This phone", then the speakers
+ * Music Assistant offers this person. Mirrors `web/src/components/SpeakerPicker.jsx`.
+ * The list is asked for when the menu opens, so nothing contacts Music
+ * Assistant until someone looks.
+ */
+@Composable
+private fun SpeakerPickerButton(
+    mode: SpeakerMode?,
+    enabled: Boolean,
+    picker: SpeakerPickerState,
+    onOpen: () -> Unit,
+    onChoose: (SpeakerPlayerDto) -> Unit,
+    onThisPhone: () -> Unit,
+) {
+    val colors = Tandem.colors
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(
+            onClick = {
+                open = true
+                onOpen()
+            },
+            enabled = enabled,
+        ) {
+            Icon(
+                Icons.Default.Speaker,
+                contentDescription = mode?.let { speakerStatusLine(it) } ?: "Play on Music Assistant speakers",
+                tint = when {
+                    mode != null -> colors.accent
+                    enabled -> colors.textPrimary
+                    else -> colors.textMuted
+                },
+            )
+        }
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            containerColor = colors.bgSecondary,
+        ) {
+            DropdownMenuItem(
+                text = { Text("This phone", color = colors.textPrimary) },
+                leadingIcon = { Icon(Icons.Default.Smartphone, null, tint = colors.textSecondary) },
+                trailingIcon = if (mode == null) {
+                    { Icon(Icons.Default.Check, null, tint = colors.accent) }
+                } else null,
+                onClick = {
+                    open = false
+                    if (mode != null) onThisPhone()
+                },
+            )
+            when (picker) {
+                SpeakerPickerState.Loading -> SpeakerPickerNote("Looking for Music Assistant speakers…")
+                is SpeakerPickerState.Note -> SpeakerPickerNote(picker.message)
+                is SpeakerPickerState.Ready -> picker.players.forEach { player ->
+                    val current = mode?.playerId == player.id
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(player.name, color = if (player.available) colors.textPrimary else colors.textMuted)
+                                Text(speakerStateLabel(player), color = colors.textSecondary, fontSize = 12.sp)
+                            }
+                        },
+                        leadingIcon = { Icon(Icons.Default.Speaker, null, tint = colors.textSecondary) },
+                        trailingIcon = if (current) {
+                            { Icon(Icons.Default.Check, null, tint = colors.accent) }
+                        } else null,
+                        enabled = player.available,
+                        onClick = {
+                            open = false
+                            if (!current) onChoose(player)
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpeakerPickerNote(message: String) {
+    Text(
+        message,
+        color = Tandem.colors.textSecondary,
+        fontSize = 13.sp,
+        modifier = Modifier
+            .widthIn(max = 280.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+    )
+}
+
+/**
+ * Where the book is while a speaker has it: "Playing on Kitchen", the way back
+ * to this phone, and the speaker's volume. The transport below drives the
+ * speaker meanwhile.
+ */
+@Composable
+private fun SpeakerModeCard(
+    mode: SpeakerMode,
+    enabled: Boolean,
+    onThisPhone: () -> Unit,
+    onVolume: (Int) -> Unit,
+) {
+    val colors = Tandem.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(Tandem.shapes.input)
+            .background(colors.bgCard)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.Speaker, null, tint = colors.accent, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.size(8.dp))
+            Text(
+                speakerStatusLine(mode),
+                color = colors.textPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onThisPhone, enabled = !mode.leaving) {
+                Text("This phone", color = colors.accent, fontSize = 13.sp)
+            }
+        }
+        mode.volume?.let { volume ->
+            // Held while dragging, sent once on release: one command per gesture.
+            var dragging by remember(mode.playerId) { mutableStateOf<Float?>(null) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.AutoMirrored.Filled.VolumeUp, "Speaker volume", tint = colors.textSecondary, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.size(8.dp))
+                Slider(
+                    value = dragging ?: volume.toFloat(),
+                    onValueChange = { dragging = it },
+                    onValueChangeFinished = {
+                        dragging?.let { onVolume(it.roundToInt()) }
+                        dragging = null
+                    },
+                    valueRange = 0f..100f,
+                    enabled = enabled,
+                    modifier = Modifier.weight(1f),
+                    colors = SliderDefaults.colors(
+                        thumbColor = colors.accent,
+                        activeTrackColor = colors.accent,
+                        inactiveTrackColor = colors.border,
+                    ),
+                )
+            }
+        }
+    }
+}
