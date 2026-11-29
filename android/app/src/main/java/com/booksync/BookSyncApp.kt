@@ -73,6 +73,14 @@ class BookSyncApp : Application(), Configuration.Provider {
     @Inject
     lateinit var api: com.booksync.data.remote.BookSyncApi
 
+    /**
+     * Music Assistant speaker mode (issue #966) is app-wide and in memory, so
+     * a sign-out has to end it here: the next account's position writes for
+     * that book would otherwise stay suppressed. See [com.booksync.player.speaker.SpeakerSession.followSignOut].
+     */
+    @Inject
+    lateinit var speakerSession: com.booksync.player.speaker.SpeakerSession
+
     /** Lives as long as the process — this observer must outlive every screen. */
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
@@ -147,6 +155,10 @@ class BookSyncApp : Application(), Configuration.Provider {
                 }
             }
         }
+
+        // Signing out ends speaker mode without stopping the speaker: it
+        // carries on, writing to the account that started it.
+        speakerSession.followSignOut(tokenManager.getAccessToken())
 
         appScope.launch {
             // StateFlow already conflates duplicates, so this yields the

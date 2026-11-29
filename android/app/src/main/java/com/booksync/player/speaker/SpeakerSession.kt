@@ -9,6 +9,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -75,7 +76,9 @@ interface SpeakerPositionSource {
  * over, and it covers only the book on the speaker.
  *
  * **Memory only.** Nothing here is persisted: an app restart ends speaker mode
- * and the speaker carries on, writing. Never touches the Music Assistant token
+ * and the speaker carries on, writing. Signing out ends it the same way
+ * ([followSignOut]): the session is app-wide, so otherwise the next account
+ * would find its writes for that book suppressed. Never touches the Music Assistant token
  * either; the server holds it.
  *
  * Unlike Google Cast on this phone, which serves the *downloaded* file over the
@@ -238,6 +241,33 @@ class SpeakerSession @Inject constructor(
         transition.withLock {
             val resume = _mode.value?.isPlaying == true
             leaveLocked(resume = resume, stopSpeaker = true)
+        }
+    }
+
+    /**
+     * End speaker mode whenever [accessTokens] goes empty: the account signed
+     * out. Collected for the process's life (`BookSyncApp`). A refreshed token
+     * is not a sign-out and changes nothing.
+     */
+    fun followSignOut(accessTokens: Flow<String?>): Job = scope.launch {
+        accessTokens.collect { token -> if (token.isNullOrEmpty()) endForSignOut() }
+    }
+
+    /**
+     * Sign-out: forget the speaker as an app restart would. The speaker is not
+     * stopped (it carries on, and its provider keeps writing to the account
+     * that started it), the server is not re-read, and no exit is announced,
+     * so nothing seeks, plays or writes on the phone. Waits for a hand-off or
+     * a way back in progress, then clears whatever that left.
+     */
+    private suspend fun endForSignOut() {
+        transition.withLock {
+            pollJob?.cancel()
+            pollJob = null
+            _mode.value = null
+            current = null
+            gateMediaId = null
+            _error.value = null
         }
     }
 

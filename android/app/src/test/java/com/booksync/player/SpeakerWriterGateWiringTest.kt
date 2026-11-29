@@ -64,6 +64,7 @@ class SpeakerWriterGateWiringTest {
 
     private val service by lazy { code(source("com/booksync/player/AudioPlayerService.kt")) }
     private val playerScreen by lazy { code(source("com/booksync/ui/player/PlayerScreen.kt")) }
+    private val app by lazy { code(source("com/booksync/BookSyncApp.kt")) }
 
     @Test
     fun `the service's one write path returns early while a speaker has the book`() {
@@ -148,4 +149,15 @@ class SpeakerWriterGateWiringTest {
                 request.contains("RESULT_ERROR_NOT_SUPPORTED"),
         )
     }
+
+    @Test
+    fun `signing out ends speaker mode for the whole process`() {
+        assertTrue(
+            "BookSyncApp must hand the access-token flow to SpeakerSession.followSignOut: speaker mode is " +
+                "app-wide, and left running across a sign-out it would suppress the next account's writes " +
+                "for that book. The app, not the service, because the service need not be running.",
+            app.contains("speakerSession.followSignOut(tokenManager.getAccessToken())"),
+        )
+    }
+
 }

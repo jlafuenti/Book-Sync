@@ -131,7 +131,9 @@ The same rules, with these differences:
 - **Coming back** ("This phone") stops the speaker, waits for the provider's final write, re-reads
   the server and seeks the phone there; it carries on playing only if the speaker was playing.
   Speaker mode is held in memory only: when Android ends the app, it ends, as a reload does on the
-  web, and the speaker carries on saving.
+  web, and the speaker carries on saving. Signing out ends it the same way — the speaker is not
+  stopped and the phone writes nothing — so the next account to sign in is never left with its
+  writes for that book switched off.
 - **The token** is typed into a field that is never saved on the phone and is cleared once the
   server accepts it.
 

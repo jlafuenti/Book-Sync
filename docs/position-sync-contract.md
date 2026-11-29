@@ -297,7 +297,10 @@ one record, so the hand-off moves the *writer*, not just the audio:
   stopped, on something else, or on the book through another person's provider,
   the player leaves speaker mode after two polls and does not send `stop`.
 - **Speaker mode is memory only.** A reload ends it on the web; the speaker
-  carries on and keeps writing.
+  carries on and keeps writing. On Android an app restart ends it, and so does
+  signing out (`SpeakerSession.followSignOut`, from `BookSyncApp`): no `stop`,
+  no re-read and no write, but the write gate opens, so the next account's
+  writes for that book are not suppressed.
 
 On Android the gate is one check at the top of each of the two functions every
 phone-side position write goes through — `AudioPlayerService`'s

@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
@@ -456,4 +457,75 @@ class SpeakerSessionTest {
         assertTrue(session.isOffered())
         assertTrue(session.listSpeakers() is SpeakerResult.Failed)
     }
+
+    // ---- signing out ----------------------------------------------------
+
+    @Test
+    fun `signing out ends speaker mode without stopping the speaker or writing`() = sessionTest { session ->
+        stubPlay()
+        stubCommands()
+        val tokens = MutableStateFlow<String?>("access-a")
+        val exits = mutableListOf<SpeakerExit>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { session.exits.collect { exits += it } }
+        session.followSignOut(tokens)
+        session.cast().join()
+        runCurrent()
+        assertTrue(session.suppressesWritesFor("pair_7"))
+
+        tokens.value = null
+        runCurrent()
+
+        // The next account must not inherit the gate; the speaker carries on
+        // and its provider keeps writing, as for an app restart.
+        assertNull(session.mode.value)
+        assertFalse(session.suppressesWritesFor("pair_7"))
+        coVerify(exactly = 0) { speakers.command(any(), any(), any(), any()) }
+        // No server read and no exit: nothing moves or plays the phone's player.
+        assertTrue(serverReads.isEmpty())
+        assertTrue(exits.isEmpty())
+    }
+
+    @Test
+    fun `a refreshed token is not a sign-out`() = sessionTest { session ->
+        stubPlay()
+        val tokens = MutableStateFlow<String?>("access-a")
+        session.followSignOut(tokens)
+        session.cast().join()
+
+        tokens.value = "access-b"
+        runCurrent()
+
+        assertNotNull(session.mode.value)
+        assertTrue(session.suppressesWritesFor("pair_7"))
+    }
+
+    @Test
+    fun `signing out mid hand-off still leaves the gate open`() = sessionTest { session ->
+        stubPlay()
+        val tokens = MutableStateFlow<String?>("access-a")
+        session.followSignOut(tokens)
+        val handOffStarted = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val job = session.castToSpeaker(
+            target, kitchen,
+            handOff = {
+                handOffStarted.complete(Unit)
+                release.await()
+                HandOff(positionMs = 90_000, wasPlaying = true)
+            },
+            resumeLocal = {},
+        )
+        runCurrent()
+        assertTrue(handOffStarted.isCompleted)
+
+        tokens.value = null
+        runCurrent()
+        release.complete(Unit)
+        job.join()
+        runCurrent()
+
+        assertNull(session.mode.value)
+        assertFalse(session.suppressesWritesFor("pair_7"))
+    }
+
 }
