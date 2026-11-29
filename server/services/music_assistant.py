@@ -504,15 +504,54 @@ def tandem_audiobook_id(queue: Optional[dict], instance_id: Optional[str]) -> Op
     return None
 
 
-_POSTFIX = re.compile(r"\[([^\]]+)\]\s*$")
+# The provider's display name links it to an account: `Tandem` (any case),
+# a separator, then the username -- `Tandem alice`, `Tandem [alice]`,
+# `Tandem (alice)`, `Tandem - alice`, `Tandem: alice`.
+_PREFIX = re.compile(r"^\s*tandem(?=[\s\[(:-]|$)", re.IGNORECASE)
+_BRACKETS = (("[", "]"), ("(", ")"))
+_DEFAULT_NAME = "tandem"
+
+
+def _name_remainder(name: Any) -> Optional[str]:
+    """What follows `Tandem` and its separator, case-folded; "" for the bare
+    default name; None for a name that does not start with the word Tandem.
+
+    One reading per name, so one name can never link two accounts: a single
+    leading `-` or `:` is the separator, then one pair of brackets or
+    parentheses around the whole rest is unwrapped. Anything inside -- a dot,
+    a dash, a space -- belongs to the username, which is free text.
+    """
+    if not isinstance(name, str):
+        return None
+    m = _PREFIX.match(name)
+    if not m:
+        return None
+    rest = name[m.end():].strip()
+    if rest[:1] in ("-", ":"):
+        rest = rest[1:].strip()
+    for left, right in _BRACKETS:
+        if rest.startswith(left) and rest.endswith(right):
+            rest = rest[1:-1].strip()
+            break
+    return rest.casefold()
 
 
 def name_postfix(name: Any) -> Optional[str]:
-    """The `[username]` MA appends to a provider's name, case-folded."""
-    if not isinstance(name, str):
-        return None
-    m = _POSTFIX.search(name)
-    return m.group(1).strip().casefold() if m else None
+    """The username a provider name like `Tandem alice` spells, case-folded,
+    or None when it spells none (`Tandem`, a custom label, not a string)."""
+    return _name_remainder(name) or None
+
+
+def names_someone(name: Any) -> bool:
+    """Whether a provider name is anything but MA's default `Tandem`.
+
+    Any other name is a claim about whose instance it is -- `Tandem bob`, but
+    also `Tandem kitchen` or `Audiobooks` -- and the evidence rule never
+    overrides that claim: a custom label disables the evidence fallback.
+    """
+    if not isinstance(name, str) or not name.strip():
+        return False
+    return _name_remainder(name) != ""
 
 
 def resolve_instance(providers: Any, username: str, evidence: Iterable[str]) -> str:
@@ -522,10 +561,13 @@ def resolve_instance(providers: Any, username: str, evidence: Iterable[str]) -> 
     account, so playing user B's request through user A's instance would move
     A's bookmark. This refuses rather than guesses:
 
-    1. an instance whose name ends `[username]` (case-insensitive);
+    1. an instance named `Tandem <username>` (`name_postfix`: brackets,
+       parentheses, a dash or a colon allowed; case-insensitive; the whole
+       remainder, never a prefix or substring);
     2. else an instance Tandem already holds writes from as this user
-       (`evidence`: instance ids from `linked_instance_ids`) -- but never one
-       whose name names somebody else;
+       (`evidence`: instance ids from `linked_instance_ids`) -- but only one
+       still carrying the default name `Tandem` (`names_someone`): any other
+       name might name somebody else;
     3. else `AccountNotLinked`.
 
     No Tandem instance at all is `ProviderMissing`; a matching instance that MA
@@ -545,7 +587,7 @@ def resolve_instance(providers: Any, username: str, evidence: Iterable[str]) -> 
     by_name = [p for p in tandem if name_postfix(p.get("name")) == me]
     by_evidence = [
         p for p in tandem
-        if p["instance_id"] in evidence and name_postfix(p.get("name")) in (None, me)
+        if p["instance_id"] in evidence and not names_someone(p.get("name"))
     ]
     for matches in (by_name, by_evidence):
         if not matches:

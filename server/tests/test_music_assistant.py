@@ -251,6 +251,71 @@ def test_name_postfix():
     assert ma.name_postfix(None) is None
 
 
+@pytest.mark.parametrize("name", [
+    "Tandem [alice]", "Tandem (alice)", "Tandem alice", "Tandem - alice", "Tandem: alice",
+    "tandem ALICE", "TANDEM [Alice]", "  Tandem   alice  ", "Tandem\talice", "Tandem[alice]",
+    "Tandem - [alice]", "Tandem: (alice) ",
+])
+def test_the_name_link_accepts_the_natural_spellings(name):
+    assert ma.name_postfix(name) == "alice"
+    assert ma.resolve_instance([_prov("t1", name)], "alice", set()) == "t1"
+
+
+@pytest.mark.parametrize("name", [
+    "Tandem alice2", "Tandem alic", "Tandem [alice] extra", "Tandem alice bob",
+    "Tandemalice", "My Tandem alice", "alice", "Audiobooks [alice]",
+])
+def test_the_name_link_is_exact_not_a_substring_or_prefix(name):
+    """The username is the WHOLE remainder after `Tandem` and a separator."""
+    with pytest.raises(ma.AccountNotLinked):
+        ma.resolve_instance([_prov("t1", name)], "alice", set())
+
+
+@pytest.mark.parametrize("name", ["Tandem", "tandem", " Tandem ", "Tandem []", "Tandem ()", "Tandem -", "", None])
+def test_the_default_name_names_nobody_so_evidence_still_links(name):
+    assert ma.name_postfix(name) is None
+    assert ma.names_someone(name) is False
+    assert ma.resolve_instance([_prov("t1", name)], "alice", {"t1"}) == "t1"
+
+
+@pytest.mark.parametrize("name", ["Tandem kitchen", "Tandem [bob]", "Tandem alice2", "Audiobooks", "Tandemalice"])
+def test_a_custom_label_names_somebody_and_disables_the_evidence_fallback(name):
+    """Any name other than the default is a claim about whose instance it is;
+    the evidence rule never overrides it."""
+    assert ma.names_someone(name) is True
+    with pytest.raises(ma.AccountNotLinked):
+        ma.resolve_instance([_prov("t1", name)], "alice", {"t1"})
+
+
+@pytest.mark.parametrize("username, name", [
+    ("mary-jane", "Tandem mary-jane"),
+    ("mary-jane", "Tandem - mary-jane"),
+    ("mary-jane", "Tandem [Mary-Jane]"),
+    ("j.doe", "Tandem j.doe"),
+    ("j.doe", "Tandem: (J.Doe)"),
+    ("ann lee", "Tandem ann lee"),
+    ("ann lee", "Tandem [ann lee]"),
+    ("-dash-", "Tandem - -dash-"),
+    ("-dash-", "Tandem [-dash-]"),
+])
+def test_usernames_with_dashes_dots_and_spaces(username, name):
+    """Usernames are free text (3-50 characters), so a dash, dot or space
+    inside one is part of the name, not a separator."""
+    assert ma.resolve_instance([_prov("t1", name)], username, set()) == "t1"
+
+
+def test_one_leading_dash_or_colon_is_the_separator():
+    """One reading per name, so one name can never link two accounts: after
+    `Tandem`, a single leading dash or colon is the separator."""
+    assert ma.name_postfix("Tandem -dash-") == "dash-"
+    assert ma.name_postfix("Tandem :x:") == "x:"
+
+
+def test_a_dotted_username_is_not_a_pattern():
+    with pytest.raises(ma.AccountNotLinked):
+        ma.resolve_instance([_prov("t1", "Tandem jxdoe")], "j.doe", set())
+
+
 # ---------------------------------------------------------------------------
 # URL validation (syntactic, for the settings PUT)
 # ---------------------------------------------------------------------------

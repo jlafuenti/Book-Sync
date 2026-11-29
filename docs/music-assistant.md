@@ -65,17 +65,25 @@ to **that** person's account. If Alice's request were played through Bob's insta
 would move. So the server works out which instance is the requesting person's, from the providers
 *that person's* Music Assistant token can see, and refuses rather than guesses:
 
-1. An instance whose name ends in `[username]` (case-insensitive) — Music Assistant names
-   instances `Tandem [<username>]` when a household has several. **Name each person's instance
-   this way**; it is the strong link.
-2. Otherwise, an instance that has already written a position with this person's API key and
-   whose name does not name someone else. The provider names itself
+1. An instance whose **name is `Tandem` followed by the username** — `Tandem alice` is the
+   simplest; `Tandem [alice]`, `Tandem (alice)`, `Tandem - alice` and `Tandem: alice` work too.
+   Case and surrounding spaces do not matter, but the username must be the whole rest of the name:
+   `Tandem alice2` is not `alice`. A dot, dash or space inside a username is part of it
+   (`Tandem mary-jane`, `Tandem j.doe`). **Name each person's instance this way**; it is the strong
+   link. The name is set on the provider in Music Assistant under **Settings → Music sources**
+   (not Player providers).
+2. Otherwise, an instance that has already written a position with this person's API key and still
+   carries the **default name `Tandem`**. The provider names itself
    `music-assistant:<instance id>` on every write, and the key remembers the last id it was used
    under (`api_keys.client_id`), so the link survives other devices saving afterwards. Device ids
    are client-supplied, so an instance named by two accounts counts for neither.
-3. Otherwise the request is refused with `speaker_account_not_linked`. Fix it by renaming the
-   instance, or by playing a Tandem book for a moment from Music Assistant's own interface, which
-   makes the provider save a position with that person's key.
+   **A custom label disables this fallback**: `Tandem kitchen` or `Audiobooks` might name somebody
+   else, so the server will not tie it to anyone by evidence. Leave the default name or use your
+   username.
+3. Otherwise the request is refused with `speaker_account_not_linked`. Fix it by naming the
+   instance `Tandem yourusername`, or — with the default name — by playing a Tandem book for about a
+   minute from Music Assistant's own interface, which makes the provider save a position with that
+   person's key.
 
 ## Behaviour
 

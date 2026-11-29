@@ -130,6 +130,9 @@ describe('speakerErrorMessage', () => {
     it('turns the stable codes into words', async () => {
         const { speakerErrorMessage } = await import('./speakers')
         expect(speakerErrorMessage(new Error('speaker_account_not_linked'))).toMatch(/linked/i)
+        // The simplest spelling of the name link, and where the provider lives in MA.
+        expect(speakerErrorMessage(new Error('speaker_account_not_linked'))).toMatch(/Tandem yourusername/)
+        expect(speakerErrorMessage(new Error('speaker_account_not_linked'))).not.toMatch(/\[/)
         expect(speakerErrorMessage(new Error('speaker_provider_missing'))).toMatch(/Tandem provider/i)
         expect(speakerErrorMessage(new Error('speaker_unreachable'))).toMatch(/reach/i)
         expect(speakerErrorMessage(new Error('speaker_unavailable'))).toMatch(/available/i)

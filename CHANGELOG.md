@@ -48,7 +48,11 @@ operator must do by hand rather than read about afterwards.
   /api/speakers/{player_id}/command`, always with the requesting person's token; switched off is
   `speaker_disabled` and no token is `speaker_not_connected`. Each person also needs the Tandem
   provider installed in Music Assistant with their own API key, and the server refuses
-  (`speaker_account_not_linked`) rather than play through someone else's. A key now remembers the
+  (`speaker_account_not_linked`) rather than play through someone else's. A provider is tied to a
+  person by its name, `Tandem` followed by their username (`Tandem alice`, or with brackets,
+  parentheses, a dash or a colon; any case, the whole username), or else, while it keeps the
+  default name `Tandem`, by having already saved a position with their key; any other name
+  disables that fallback. A key now remembers the
   client that last wrote a position with it (`api_keys.client_id`, migration 0037), which is how
   the server knows whose provider is whose. While a speaker plays,
   the browser writes no position: the provider does. Not offered to the demo account or to API
