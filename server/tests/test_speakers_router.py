@@ -767,7 +767,7 @@ async def test_command_validation(make_client, alice, auth_header, fake_ma, conf
 
 async def test_command_refused_when_the_speaker_plays_something_else(make_client, alice, auth_header, fake_ma,
                                                                      configured):
-    """Tandem's token reaches every speaker in the house; a Tandem user may
+    """A person's MA token reaches every speaker in the house; a Tandem user may
     drive only what their own hand-off is playing."""
     fake_ma.queue_for("kitchen", "spotify://track/1")
     async with _client(make_client) as c:
