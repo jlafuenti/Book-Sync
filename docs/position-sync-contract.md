@@ -268,6 +268,10 @@ contract, narrowed to audio:
 - **`device_id` names the player**, as `music-assistant:<instance>`, so the
   record says where the position came from.
 
+The provider that follows these rules, and how it maps Music Assistant's
+callbacks onto them, is in
+[integrations/music-assistant](../integrations/music-assistant/README.md).
+
 ### Playing on a speaker
 
 The web player can hand its book to a Music Assistant speaker

@@ -135,6 +135,8 @@ So a key cannot reach an admin or editor route whatever its user's role, cannot 
 (password, profile, deletion, sign-out), cannot mint media tokens, and cannot make, list or revoke
 keys. Methods are matched exactly: `HEAD` is not `GET`. How to write positions from such a client
 is in [position-sync-contract.md](position-sync-contract.md), "Headless clients".
+The Music Assistant provider that uses a key is in
+[integrations/music-assistant](../integrations/music-assistant/README.md).
 
 **Managing keys** — session only, and refused for the `demo` account (`403 demo_account_locked`):
 
