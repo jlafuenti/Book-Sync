@@ -250,6 +250,12 @@ Assistant token with the admin's address; no route here takes an address.
   readable reason and nothing stored (a token already on file is kept). `409
   speakers_not_configured` / `speaker_url_rejected` when the admin side is missing or refused.
   Does not switch the feature on. Any field other than `token` is `422`.
+- `POST /api/speakers/connection/check` (no body) → the same answer as `PUT`, from the same check
+  run with the token the caller **already has on file**, so "Check connection" needs no pasting.
+  Stores nothing. `409 speakers_not_configured` / `speaker_disabled` / `speaker_not_connected` /
+  `speaker_url_rejected` as for the speaker routes below; a stored token Music Assistant now refuses,
+  or a Music Assistant that does not answer, is `400` with the same readable reasons as `PUT` (the
+  token stays on file).
 - `PATCH /api/speakers/connection` `{"enabled": bool}` → the status. Switching off keeps the token;
   switching on needs none.
 - `DELETE /api/speakers/connection` → the status, with `connected: false`. Idempotent; leaves the

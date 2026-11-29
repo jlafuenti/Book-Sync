@@ -12054,6 +12054,33 @@
         ]
       }
     },
+    "/api/speakers/connection/check": {
+      "post": {
+        "description": "The `PUT` check again, with the token the caller already has on file:\n\"Check connection\" without pasting the token. Stores nothing.\n\n409 `speakers_not_configured` / `speaker_disabled` / `speaker_not_connected`\n/ `speaker_url_rejected` as `load_connection` gives them; a refused token or\nan unreachable MA is a 400 with the same reasons as `PUT` (the token stays\non file either way).",
+        "operationId": "check_connection_api_speakers_connection_check_post",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectionResult"
+                }
+              }
+            },
+            "description": "Successful Response"
+          }
+        },
+        "security": [
+          {
+            "OAuth2PasswordBearer": []
+          }
+        ],
+        "summary": "Check Connection",
+        "tags": [
+          "speakers"
+        ]
+      }
+    },
     "/api/speakers/{player_id}/command": {
       "post": {
         "description": "Transport for a speaker playing this user's book.\n\nRefused (`speaker_not_playing_yours`) when the speaker is playing anything\nelse: a person's MA token typically reaches every speaker in the house,\nand a Tandem account may drive only its own hand-off.",

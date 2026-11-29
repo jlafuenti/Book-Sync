@@ -228,6 +228,44 @@ async def get_connection(
     return await _status(db, user)
 
 
+async def _check(db: AsyncSession, user: User, conn: ma.Connection) -> dict:
+    """Ask MA, with `conn`'s token, what it can see: the `ConnectionResult`
+    fields beyond the status. Stores nothing.
+
+    A refused token or an unreachable/misbehaving MA is a 400 with a reason a
+    person can act on, not a stable code: it answers someone looking at the
+    Account page, not the player.
+    """
+    try:
+        info = await ma.server_info(conn.url)
+        players = await ma.get_players(conn)
+        providers = await ma.get_providers(conn)
+    except ma.AuthRefused:
+        raise HTTPException(status_code=400, detail="Music Assistant refused the token. Create a long-lived "
+                                                    "token in your Music Assistant profile and paste it here.")
+    except ma.Unreachable as e:
+        raise HTTPException(status_code=400, detail=ma.unreachable_message(e, conn.url))
+    except ma.MusicAssistantError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    link_code = None
+    try:
+        ma.resolve_instance(providers, user.username, await ma.linked_instance_ids(db, user.id))
+    except (ma.ProviderMissing, ma.ProviderUnavailable, ma.AccountNotLinked) as e:
+        link_code = e.code
+
+    version = info.get("server_version")
+    tandem = [p for p in (providers if isinstance(providers, list) else [])
+              if isinstance(p, dict) and p.get("domain") == ma.PROVIDER_DOMAIN]
+    return {
+        "server_version": version if isinstance(version, str) else None,
+        "player_count": len(players) if isinstance(players, list) else 0,
+        "tandem_provider_count": len(tandem),
+        "linked": link_code is None,
+        "link_code": link_code,
+    }
+
+
 @router.put("/connection", response_model=ConnectionResult)
 async def connect_token(
     body: ConnectRequest,
@@ -242,38 +280,29 @@ async def connect_token(
         url = await ma.load_address(db)
     except ma.MusicAssistantError as e:
         raise _http(e)
-    conn = ma.Connection(url=url, token=body.token)
-    try:
-        info = await ma.server_info(url)
-        players = await ma.get_players(conn)
-        providers = await ma.get_providers(conn)
-    except ma.AuthRefused:
-        raise HTTPException(status_code=400, detail="Music Assistant refused the token. Create a long-lived "
-                                                    "token in your Music Assistant profile and paste it here.")
-    except ma.Unreachable as e:
-        raise HTTPException(status_code=400, detail=ma.unreachable_message(e, url))
-    except ma.MusicAssistantError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-    link_code = None
-    try:
-        ma.resolve_instance(providers, user.username, await ma.linked_instance_ids(db, user.id))
-    except (ma.ProviderMissing, ma.ProviderUnavailable, ma.AccountNotLinked) as e:
-        link_code = e.code
-
+    found = await _check(db, user, ma.Connection(url=url, token=body.token))
     await ma.save_token(db, user.id, body.token)
-    version = info.get("server_version")
-    tandem = [p for p in (providers if isinstance(providers, list) else [])
-              if isinstance(p, dict) and p.get("domain") == ma.PROVIDER_DOMAIN]
-    return {
-        **await _status(db, user),
-        "connected": True,
-        "server_version": version if isinstance(version, str) else None,
-        "player_count": len(players) if isinstance(players, list) else 0,
-        "tandem_provider_count": len(tandem),
-        "linked": link_code is None,
-        "link_code": link_code,
-    }
+    return {**await _status(db, user), "connected": True, **found}
+
+
+@router.post("/connection/check", response_model=ConnectionResult)
+async def check_connection(
+    db: AsyncSession = Depends(get_db, scope="function"),
+    user: User = Depends(refuse_demo),
+):
+    """The `PUT` check again, with the token the caller already has on file:
+    "Check connection" without pasting the token. Stores nothing.
+
+    409 `speakers_not_configured` / `speaker_disabled` / `speaker_not_connected`
+    / `speaker_url_rejected` as `load_connection` gives them; a refused token or
+    an unreachable MA is a 400 with the same reasons as `PUT` (the token stays
+    on file either way).
+    """
+    try:
+        conn = await ma.load_connection(db, user)
+    except ma.MusicAssistantError as e:
+        raise _http(e)
+    return {**await _status(db, user), **await _check(db, user, conn)}
 
 
 @router.patch("/connection", response_model=ConnectionStatus)

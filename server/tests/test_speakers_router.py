@@ -199,6 +199,7 @@ CONNECTION_ROUTES = (
     ("PUT", "/api/speakers/connection", {"token": "ma-token"}),
     ("PATCH", "/api/speakers/connection", {"enabled": True}),
     ("DELETE", "/api/speakers/connection", None),
+    ("POST", "/api/speakers/connection/check", None),
 )
 
 
@@ -454,6 +455,117 @@ async def test_connect_with_a_refused_address(make_client, alice, auth_header, f
         r = await c.put("/api/speakers/connection", json={"token": "ma-token"}, headers=auth_header(alice))
     assert r.status_code == 409
     assert r.json()["detail"] == "speaker_url_rejected"
+    assert fake_ma.auth_seen == []
+
+
+# --- POST /connection/check: the same check with the token already on file ---
+
+CHECK = "/api/speakers/connection/check"
+
+
+async def test_check_runs_the_connect_check_with_the_stored_token(make_client, alice, auth_header, fake_ma,
+                                                                  available):
+    await connect(alice, "alice-token")
+    async with _client(make_client) as c:
+        r = await c.post(CHECK, headers=auth_header(alice))
+    assert r.status_code == 200, r.text
+    assert r.json() == {
+        "available": True, "enabled": True, "connected": True,
+        "server_version": "2.10.0", "player_count": 4, "tandem_provider_count": 2,
+        "linked": True, "link_code": None,
+    }
+    assert "alice-token" not in r.text
+    assert set(fake_ma.auth_seen) == {"alice-token"}
+    assert {cmd for cmd, _ in fake_ma.commands} == {"players/all", "providers"}
+
+
+async def test_check_stores_nothing(make_client, alice, auth_header, fake_ma, configured, monkeypatch):
+    saved = []
+    monkeypatch.setattr(ma, "save_token", lambda *a, **k: saved.append(a))
+    async with _client(make_client) as c:
+        r = await c.post(CHECK, headers=auth_header(alice))
+    assert r.status_code == 200, r.text
+    assert saved == []
+    async with async_session() as s:
+        assert await credentials.get_credential(s, ma.user_credential(alice.id)) == "ma-token"
+
+
+@pytest.mark.parametrize("providers, code", [
+    ([{"domain": "tandem", "instance_id": "t-x", "name": "Tandem", "available": True}],
+     "speaker_account_not_linked"),
+    ([{"domain": "spotify", "instance_id": "s1", "name": "Spotify"}], "speaker_provider_missing"),
+])
+async def test_check_says_when_no_provider_can_be_linked(make_client, alice, auth_header, fake_ma, configured,
+                                                         providers, code):
+    fake_ma.providers = providers
+    async with _client(make_client) as c:
+        r = await c.post(CHECK, headers=auth_header(alice))
+    assert r.status_code == 200
+    assert (r.json()["linked"], r.json()["link_code"]) == (False, code)
+
+
+async def test_check_links_a_provider_renamed_without_brackets(make_client, alice, auth_header, fake_ma,
+                                                               configured):
+    fake_ma.providers = [{"domain": "tandem", "instance_id": "t-a", "name": "Tandem Alice", "available": True}]
+    async with _client(make_client) as c:
+        r = await c.post(CHECK, headers=auth_header(alice))
+    assert r.json()["linked"] is True
+
+
+async def test_check_is_refused_like_load_connection(make_client, alice, auth_header, fake_ma, enc_key):
+    async with _client(make_client) as c:
+        r = await c.post(CHECK, headers=auth_header(alice))
+        assert (r.status_code, r.json()["detail"]) == (409, "speakers_not_configured")
+        async with async_session() as s:
+            s.add(SystemSetting(key="music_assistant_enabled", value="True"))
+            s.add(SystemSetting(key="music_assistant_url", value=MA_URL))
+            await s.commit()
+        await connect(alice, "ma-token", enabled=False)
+        r = await c.post(CHECK, headers=auth_header(alice))
+        assert (r.status_code, r.json()["detail"]) == (409, "speaker_disabled")
+        await connect(alice, token=None)
+        async with async_session() as s:
+            await ma.forget_token(s, alice.id)
+            await s.commit()
+        r = await c.post(CHECK, headers=auth_header(alice))
+        assert (r.status_code, r.json()["detail"]) == (409, "speaker_not_connected")
+    assert fake_ma.commands == [] and fake_ma.auth_seen == []
+
+
+async def test_check_with_a_refused_stored_token_is_a_400_and_keeps_it(make_client, alice, auth_header,
+                                                                        fake_ma, available):
+    await connect(alice, "revoked-in-ma")
+    async with _client(make_client) as c:
+        r = await c.post(CHECK, headers=auth_header(alice))
+    assert r.status_code == 400
+    assert "refused the token" in r.json()["detail"]
+    async with async_session() as s:
+        assert await credentials.get_credential(s, ma.user_credential(alice.id)) == "revoked-in-ma"
+
+
+@pytest.mark.parametrize("failure, expect", [
+    (httpx.ConnectError("refused"), "firewall"),
+    (httpx.ConnectTimeout("slow"), "in time"),
+])
+async def test_check_when_unreachable_says_why(make_client, alice, auth_header, fake_ma, configured,
+                                               failure, expect):
+    fake_ma.fail = failure
+    async with _client(make_client) as c:
+        r = await c.post(CHECK, headers=auth_header(alice))
+    assert r.status_code == 400
+    assert expect in r.json()["detail"]
+    assert "ConnectError" not in r.json()["detail"]
+
+
+async def test_check_with_a_refused_address(make_client, alice, auth_header, fake_ma, enc_key):
+    async with async_session() as s:
+        s.add(SystemSetting(key="music_assistant_enabled", value="True"))
+        s.add(SystemSetting(key="music_assistant_url", value="http://127.0.0.1:8095"))
+        await s.commit()
+    await connect(alice)
+    async with _client(make_client) as c:
+        r = await c.post(CHECK, headers=auth_header(alice))
+    assert (r.status_code, r.json()["detail"]) == (409, "speaker_url_rejected")
     assert fake_ma.auth_seen == []
 
 
