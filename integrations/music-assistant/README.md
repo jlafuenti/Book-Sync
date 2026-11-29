@@ -13,6 +13,11 @@ been exercised inside a running Music Assistant by this repository's CI: Music A
 published as a Python package, so the tests run against a stand-in for its server classes. Treat
 the first install as a trial and read [Troubleshooting](#troubleshooting) if something is off.
 
+It has been tried by hand once, on Music Assistant 2.10.14: library sync with covers, playback,
+resume at Tandem's position for a paired book, progress written back, the "In progress" row and a
+reset in Tandem clearing it all behaved as described here. Moving between speakers has not been
+tried.
+
 ## Requirements
 
 - **Tandem** new enough to have API keys (Account → Connected apps, issue #966).
@@ -71,8 +76,9 @@ Python packages, and Music Assistant has no setting for loading a provider from 
 - run Music Assistant in Docker as above (it still integrates with Home Assistant), or
 - wait for the provider to be offered upstream to Music Assistant, which would ship it in the app.
 
-Workarounds that modify the app's container by hand are possible in principle but are lost on
-every update, are not something this project can test, and are not described here.
+Copying the `tandem` folder into the app's container by hand does work (it is how the manual
+trial above was done), but it needs host-level access to Home Assistant, is lost whenever the app
+is updated or recreated, and is not a supported install, so it is not described here.
 
 ## Set up
 
@@ -175,9 +181,9 @@ Assistant's user settings can limit each person to their own instance.
 Tandem's JSON to Music Assistant fields, the progress rules above, the copy of Tandem's positions
 into the playlog, the stream proxy (Range requests, status and header forwarding, chunked copy,
 token expiry), the setup flow, and the glue against the real `music-assistant-models` package with a
-stub of the Music Assistant server classes (`tests/ma_stub`). Not tested here: loading inside a real
-Music Assistant, the setup form as the Music Assistant frontend renders it, playback on real
-players, and how Music Assistant's "In progress" row shows the copied positions.
+stub of the Music Assistant server classes (`tests/ma_stub`). Not covered by these tests, only by
+the one manual trial: loading inside a real Music Assistant, the setup form as its frontend renders
+it, playback on real players, and how its "In progress" row shows the copied positions.
 
 ## Tests
 
