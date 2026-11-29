@@ -61,8 +61,9 @@ const SPEAKER_ERRORS = {
     speaker_provider_missing: 'Music Assistant has no Tandem provider installed yet.',
     speaker_provider_unavailable: 'Your Tandem provider in Music Assistant is not available right now.',
     speaker_account_not_linked:
-        'Music Assistant has no Tandem provider linked to your account. Add one with your own API key, '
-        + 'named “Tandem [your username]”.',
+        'Music Assistant has no Tandem provider linked to your account yet. Add one with your own '
+        + 'API key, then either play a Tandem book from Music Assistant once or rename the provider '
+        + 'to “Tandem [your username]”.',
     speaker_not_found: 'That speaker is no longer in Music Assistant.',
     speaker_unavailable: 'That speaker is not available right now.',
     speaker_not_playing_yours: 'That speaker is playing something else now.',

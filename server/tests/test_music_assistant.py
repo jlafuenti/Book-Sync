@@ -514,3 +514,45 @@ async def test_an_instance_with_writes_for_two_accounts_is_evidence_for_neither(
         ))
     await db.commit()
     assert await ma.linked_instance_ids(db, alice.id) == set()
+
+
+async def _key_row(db, user, client_id, *, revoked=False):
+    from models.api_key import ApiKey
+    from utils import utcnow
+
+    row = ApiKey(
+        user_id=user.id, name="Music Assistant", key_prefix="tandem_test",
+        key_hash=f"{user.id}-{client_id}-{revoked}".ljust(64, "0")[:64],
+        token_version=user.token_version, client_id=client_id,
+        revoked_at=utcnow() if revoked else None,
+    )
+    db.add(row)
+    await db.commit()
+    return row
+
+
+async def test_linked_instance_ids_reads_the_client_a_key_was_used_by(db, make_user):
+    """The durable link: a key-authenticated write named the instance, and the
+    key row remembers it whatever device wrote the position last."""
+    alice = await make_user(username="alice")
+    bob = await make_user(username="bob")
+    await _key_row(db, alice, "music-assistant:t-alice")
+    await _key_row(db, bob, "some-script")
+
+    assert await ma.linked_instance_ids(db, alice.id) == {"t-alice"}
+    assert await ma.linked_instance_ids(db, bob.id) == set()
+
+
+async def test_a_revoked_keys_client_is_not_a_link(db, make_user):
+    alice = await make_user(username="alice")
+    await _key_row(db, alice, "music-assistant:t-old", revoked=True)
+    assert await ma.linked_instance_ids(db, alice.id) == set()
+
+
+async def test_an_instance_named_by_two_accounts_keys_links_neither(db, make_user):
+    alice = await make_user(username="alice")
+    bob = await make_user(username="bob")
+    await _key_row(db, alice, "music-assistant:shared")
+    await _key_row(db, bob, "music-assistant:shared")
+    assert await ma.linked_instance_ids(db, alice.id) == set()
+    assert await ma.linked_instance_ids(db, bob.id) == set()

@@ -47,12 +47,14 @@ than guesses:
 1. An instance whose name ends in `[username]` (case-insensitive) — Music Assistant names
    instances `Tandem [<username>]` when a household has several. **Name each person's instance
    this way**; it is the strong link.
-2. Otherwise, an instance that has already written positions as this person (its device id,
-   `music-assistant:<instance id>`, is on their records) and whose name does not name someone else.
-   Device ids are client-supplied, so an instance whose writes appear under two accounts counts
-   for neither.
+2. Otherwise, an instance that has already written a position with this person's API key and
+   whose name does not name someone else. The provider names itself
+   `music-assistant:<instance id>` on every write, and the key remembers the last id it was used
+   under (`api_keys.client_id`), so the link survives other devices saving afterwards. Device ids
+   are client-supplied, so an instance named by two accounts counts for neither.
 3. Otherwise the request is refused with `speaker_account_not_linked`. Fix it by renaming the
-   instance, or by playing something once from Music Assistant's own interface through it.
+   instance, or by playing a Tandem book for a moment from Music Assistant's own interface, which
+   makes the provider save a position with that person's key.
 
 ## Behaviour
 

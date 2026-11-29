@@ -67,6 +67,15 @@ class ApiKey(Base):
     # why an app stopped working.
     expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime, nullable=True)
 
+    # The `device_id` the client using this key last named on a position write
+    # ("music-assistant:<provider instance id>" for the Music Assistant
+    # provider). A position record only remembers its *last* writer, so this
+    # is what still says, after a phone has written since, which Music
+    # Assistant provider instance belongs to this account ("Play on speaker",
+    # services/music_assistant.linked_instance_ids). Client-supplied, so it is
+    # a hint about the key's own account and never grants anything by itself.
+    client_id: Mapped[Optional[str]] = mapped_column(String(200), nullable=True)
+
     def __repr__(self) -> str:
         return (
             f"<ApiKey(id={self.id}, user={self.user_id}, name={self.name!r}, "

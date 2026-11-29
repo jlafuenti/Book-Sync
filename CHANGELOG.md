@@ -42,7 +42,9 @@ operator must do by hand rather than read about afterwards.
   the talking, through `GET /api/speakers`, `POST /api/speakers/{player_id}/play`, `GET
   /api/speakers/{player_id}/state` and `POST /api/speakers/{player_id}/command`; each person needs
   the Tandem provider installed in Music Assistant with their own API key, and the server refuses
-  (`speaker_account_not_linked`) rather than play through someone else's. While a speaker plays,
+  (`speaker_account_not_linked`) rather than play through someone else's. A key now remembers the
+  client that last wrote a position with it (`api_keys.client_id`, migration 0037), which is how
+  the server knows whose provider is whose. While a speaker plays,
   the browser writes no position: the provider does. Not offered to the demo account or to API
   keys. Off until configured. See `docs/music-assistant.md`.
 

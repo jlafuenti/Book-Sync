@@ -40,6 +40,7 @@ import httpx
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from models.api_key import ApiKey
 from models.bookmark import Bookmark, BookmarkLog
 from models.progress import UserProgress
 from models.settings import SystemSetting
@@ -476,8 +477,10 @@ def resolve_instance(providers: Any, username: str, evidence: Iterable[str]) -> 
 async def linked_instance_ids(db: AsyncSession, user_id: int) -> set[str]:
     """Provider instance ids with position writes on this user's records.
 
-    Read from the device ids the position tables keep: the canonical record's
-    last writer, its history rows and the progress projection. A device id is
+    Read from the id each of the user's live API keys was last used under,
+    which outlives other devices' writes, and from the device ids the position
+    tables keep: the canonical record's last writer, its history rows and the
+    progress projection. A device id is
     client-supplied, so an instance that appears under more than one account is
     evidence for none of them.
     """
@@ -488,6 +491,10 @@ async def linked_instance_ids(db: AsyncSession, user_id: int) -> set[str]:
         .join(Bookmark, Bookmark.id == BookmarkLog.bookmark_id)
         .where(BookmarkLog.device_id.like(like)),
         select(UserProgress.user_id, UserProgress.device_id).where(UserProgress.device_id.like(like)),
+        # The durable one: the id a live key's own writes named (see
+        # `ApiKey.client_id`). The rows above only remember the last writer.
+        select(ApiKey.user_id, ApiKey.client_id)
+        .where(ApiKey.client_id.like(like), ApiKey.revoked_at.is_(None)),
     ]
     owners: dict[str, set[int]] = {}
     for q in queries:
