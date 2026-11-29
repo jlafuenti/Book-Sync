@@ -183,7 +183,9 @@ class PlayerViewModelSpeakerTest {
         val (vm, _) = handedOff()
 
         ViewModelStore().apply { put("player", vm) }.clear()
-        advanceUntilIdle()
+        // Not advanceUntilIdle: that would run the session's poll timer, and a
+        // poll is what ends speaker mode, which is not what this test is about.
+        runCurrent()
 
         verify(exactly = 0) { repository.savePlaybackPositionDetached(any(), any(), any(), any()) }
         verify(exactly = 0) { repository.savePlaybackPositionStandaloneDetached(any(), any(), any(), any()) }
