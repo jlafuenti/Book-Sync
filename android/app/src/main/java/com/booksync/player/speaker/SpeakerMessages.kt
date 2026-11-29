@@ -73,6 +73,38 @@ fun speakerConnectionFacts(result: SpeakerConnectionResult): String {
     return if (result.linked) "$facts Your Tandem provider is linked." else facts
 }
 
+/** The Account screen's words around the token, which depend on whether one is saved. */
+data class SpeakerTokenCopy(
+    val status: String,
+    val help: String,
+    val fieldLabel: String,
+    val submitLabel: String,
+)
+
+/**
+ * A token connected on the web is the same token the app uses: it is stored
+ * on the server, per person. So when one is saved, say so plainly, so nobody
+ * thinks the app needs its own.
+ */
+fun speakerTokenCopy(connected: Boolean): SpeakerTokenCopy = if (connected) {
+    SpeakerTokenCopy(
+        status = "Connected. A Music Assistant token is saved.",
+        help = "Your token is saved on your Tandem server, so it works on the web and in this app. " +
+            "You do not need to enter it again. Replace it only if you made a new one in Music Assistant.",
+        fieldLabel = "New Music Assistant token",
+        submitLabel = "Replace",
+    )
+} else {
+    SpeakerTokenCopy(
+        status = "Not connected. No Music Assistant token is saved.",
+        help = "In Music Assistant, open your profile and create a long-lived token, then paste " +
+            "it here. Music Assistant also needs the Tandem provider set up with an API key " +
+            "of yours, from Connected apps on your Account page on the web.",
+        fieldLabel = "Music Assistant token",
+        submitLabel = "Connect",
+    )
+}
+
 /** The caution shown under the facts when no Tandem provider could be tied to this person. */
 data class SpeakerLinkWarning(val title: String, val body: String?, val where: String)
 

@@ -38,6 +38,7 @@ import com.booksync.player.castAddressLine
 import com.booksync.player.castFallbackLine
 import com.booksync.player.speaker.speakerConnectionFacts
 import com.booksync.player.speaker.speakerLinkWarning
+import com.booksync.player.speaker.speakerTokenCopy
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.focus.onFocusChanged
@@ -298,7 +299,9 @@ fun AccountScreen(
         // an item below the fold is not composed, so scroll to it first.
         val tour: TourViewModel = hiltViewModel(LocalContext.current as ComponentActivity)
         val tourState by tour.controller.state.collectAsState()
-        val wantedSection = (tourState as? TourState.Running)?.step?.anchor?.let { accountSectionIndex(it) }
+        val wantedSection = (tourState as? TourState.Running)?.step?.anchor?.let {
+            accountSectionIndex(it, speakerSectionVisible = speakerUi.visible)
+        }
         val listState = rememberLazyListState()
         LaunchedEffect(wantedSection) {
             wantedSection?.let { listState.animateScrollToItem(it) }
@@ -462,8 +465,24 @@ fun AccountScreen(
                 }
             }
 
-            item { SectionTitle("Casting") }
+            item { SectionTitle("Google Cast") }
             item { CastSettingsCard() }
+
+            // Issue #966: right below Google Cast, the other way to play on a
+            // speaker. Only once an admin has made it available, never for the
+            // demo account (not even asked), and only after the user is known,
+            // so a demo visitor is never mistaken for an ordinary one. It comes
+            // and goes, so accountSectionIndex is told whether it is shown.
+            if (speakerUi.visible) {
+                item { SectionTitle("Music Assistant speakers") }
+                item {
+                    SpeakerConnectionCard(
+                        ui = speakerUi,
+                        username = user?.username,
+                        model = speakerModel,
+                    )
+                }
+            }
 
             item { SectionTitle("Diagnostics") }
             item {
@@ -590,23 +609,6 @@ fun AccountScreen(
                         title = "Replay the walkthrough",
                         description = "About five minutes, on your own library.",
                         onClick = onReplayTour,
-                    )
-                }
-            }
-
-            // Issue #966: only once an admin has made it available, never for
-            // the demo account (not even asked), and only after the user is
-            // known, so a demo visitor is never mistaken for an ordinary one.
-            // After Help, not beside Casting: this section comes and goes, and
-            // the walkthrough scrolls to the sections above by fixed index
-            // (accountSectionIndex), which an item before them would shift.
-            if (speakerUi.visible) {
-                item { SectionTitle("Music Assistant speakers") }
-                item {
-                    SpeakerConnectionCard(
-                        ui = speakerUi,
-                        username = user?.username,
-                        model = speakerModel,
                     )
                 }
             }
@@ -807,11 +809,19 @@ private fun SpeakerConnectionCard(
     val colors = Tandem.colors
     val status = ui.status ?: return
     var token by remember { mutableStateOf("") }
+    // A token saved from the web is the one this app uses too, so with one on
+    // file the field stays out of the way until the person asks to replace it.
+    var replacing by remember { mutableStateOf(false) }
     val focusManager = LocalFocusManager.current
+    val copy = speakerTokenCopy(status.connected)
+    val showField = !status.connected || replacing
 
     fun connect() {
         focusManager.clearFocus()
-        model.connect(token) { token = "" }
+        model.connect(token) {
+            token = ""
+            replacing = false
+        }
     }
 
     Column(
@@ -837,8 +847,8 @@ private fun SpeakerConnectionCard(
             if (!ui.showTokenControls) return@Column
 
             Text(
-                "Music Assistant: " + if (status.connected) "Connected" else "Not connected",
-                color = colors.textPrimary,
+                copy.status,
+                color = if (status.connected) colors.statusSuccess else colors.textPrimary,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.Medium,
             )
@@ -857,40 +867,47 @@ private fun SpeakerConnectionCard(
                     }
                 }
             }
-            OutlinedTextField(
-                value = token,
-                onValueChange = { token = it },
-                label = { Text("Music Assistant token") },
-                placeholder = if (status.connected) {
-                    { Text("Paste a new token to replace it") }
-                } else {
-                    null
-                },
-                singleLine = true,
-                enabled = !ui.busy,
-                visualTransformation = PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = KeyboardType.Password,
-                    autoCorrectEnabled = false,
-                    imeAction = ImeAction.Done,
-                ),
-                keyboardActions = KeyboardActions(onDone = { connect() }),
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Text(
-                "In Music Assistant, open your profile and create a long-lived token, then paste " +
-                    "it here. Music Assistant also needs the Tandem provider set up with an API key " +
-                    "of yours, from Connected apps on your Account page on the web.",
-                color = colors.textMuted,
-                fontSize = 12.sp,
-            )
+            Text(copy.help, color = colors.textMuted, fontSize = 12.sp)
+            if (showField) {
+                OutlinedTextField(
+                    value = token,
+                    onValueChange = { token = it },
+                    label = { Text(copy.fieldLabel) },
+                    singleLine = true,
+                    enabled = !ui.busy,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { connect() }),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { connect() }, enabled = token.isNotBlank() && !ui.busy) {
-                    Text(if (ui.busy) "Checking…" else "Connect")
+                if (showField) {
+                    Button(onClick = { connect() }, enabled = token.isNotBlank() && !ui.busy) {
+                        Text(if (ui.busy) "Checking…" else copy.submitLabel)
+                    }
                 }
-                if (status.connected) {
+                if (status.connected && replacing) {
+                    TextButton(
+                        onClick = {
+                            token = ""
+                            replacing = false
+                        },
+                        enabled = !ui.busy,
+                    ) {
+                        Text("Cancel")
+                    }
+                }
+                if (status.connected && !replacing) {
                     TextButton(onClick = { model.check() }, enabled = !ui.busy) {
                         Text("Check connection")
+                    }
+                    TextButton(onClick = { replacing = true }, enabled = !ui.busy) {
+                        Text("Replace token")
                     }
                     TextButton(onClick = { model.disconnect() }, enabled = !ui.busy) {
                         Text("Disconnect")
