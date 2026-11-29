@@ -10,6 +10,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - `web/` — React + Vite frontend
 - `jetson/` — Lightweight FastAPI transcription server for Jetson Orin Nano (faster-whisper)
 - `android/` — Kotlin/Compose Android app
+- `integrations/music-assistant/` — Music Assistant provider; uses only the public API with a per-user API key
 
 ## Personal information stays out of everything external-facing
 
@@ -134,6 +135,7 @@ cd server && .venv/Scripts/python.exe -m pytest -q   # backend (SQLite, no Docke
 cd web && npx vitest run                    # web (watch mode: npm test; coverage: npm run coverage)
 cd android && ./gradlew :app:testDebugUnitTest   # Android JVM unit tests
 cd jetson && python -m pytest test_server.py -v  # Jetson auth tests — in CI, path-filtered to jetson/**
+cd integrations/music-assistant && python -m pytest -q  # Music Assistant provider (Python 3.14, requirements-dev.txt)
 ```
 CI gates: server = 30% global floor + ≥80% patch coverage; web = vitest thresholds + ≥80% patch coverage; Android = parity tests + a Kover line-coverage floor (`koverVerifyDebug`). Local Python must mirror CI (3.12, pinned dev deps) — `setup-testenv.sh` handles this; a bare global interpreter may miss prod deps like `audible` (those tests skip). Never run the server suite with a global `python`.
 

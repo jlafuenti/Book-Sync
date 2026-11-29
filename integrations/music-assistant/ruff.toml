@@ -1,0 +1,9 @@
+# Style for the provider: Music Assistant's line length and Python version.
+line-length = 100
+target-version = "py314"
+
+[lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM"]
+
+[lint.isort]
+known-first-party = ["tandem", "fake_tandem"]

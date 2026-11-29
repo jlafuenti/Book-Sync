@@ -268,6 +268,10 @@ contract, narrowed to audio:
 - **`device_id` names the player**, as `music-assistant:<instance>`, so the
   record says where the position came from.
 
+The provider that follows these rules, and how it maps Music Assistant's
+callbacks onto them, is in
+[integrations/music-assistant](../integrations/music-assistant/README.md).
+
 ## Re-transcription
 
 `epub_sentence_index` is a **sync-map coordinate**: it only means anything

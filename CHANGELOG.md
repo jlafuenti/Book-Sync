@@ -35,6 +35,9 @@ operator must do by hand rather than read about afterwards.
   admin reset or signing out everywhere ends it. Managed through `POST`/`GET`/`DELETE
   /api/auth/api-keys`; not offered to the demo account, and a key stops working if its account is
   switched to the demo role.
+- A Music Assistant provider (#966), in `integrations/music-assistant/`: lists your Tandem
+  audiobooks in Music Assistant, streams them, resumes at your Tandem position and saves progress
+  back, using an API key. Installed by mounting it into a Docker Music Assistant; see its README.
 
 ### Changed
 
