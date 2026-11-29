@@ -1,4 +1,4 @@
-# Play on speaker (Music Assistant)
+# Play on Music Assistant speakers
 
 The web player can hand the audiobook it is playing to a speaker — a Cast device, a Sonos, an
 AirPlay receiver, a speaker group — through [Music Assistant](https://music-assistant.io). You pick
@@ -31,7 +31,7 @@ Nothing contacts Music Assistant before then.
 
 **Admin, once** — on the **System** page, open **Music Assistant**:
 
-- **Enable Play on speaker.**
+- **Enable Play on Music Assistant speakers.**
 - **Music Assistant URL** — as the Tandem server reaches it: a Docker service name such as
   `http://music-assistant:8095`, or a LAN address. Private addresses are expected and allowed here,
   and only here: the server reaches this address with private ranges allowed, which is sound only
@@ -43,11 +43,11 @@ Nothing contacts Music Assistant before then.
 There is no admin token. A Music Assistant token saved by an earlier build of this feature is
 ignored and deleted the next time the System settings are saved; it is not handed to anyone.
 
-**Each person** — on the **Account** page, under **Speakers** (shown once the admin has enabled
-it; never for the demo account):
+**Each person** — on the **Account** page, under **Music Assistant speakers** (shown once the
+admin has enabled it; never for the demo account):
 
-1. Turn on **Play on speaker**. It is off by default, and turning it off later keeps the token, so
-   turning it back on is one click.
+1. Turn on **Play on Music Assistant speakers**. It is off by default, and turning it off later
+   keeps the token, so turning it back on is one click.
 2. In Music Assistant, open your profile and create a long-lived token. Paste it into **Music
    Assistant token** and press **Connect**. Tandem checks it against Music Assistant first and
    says how many players and Tandem providers it can see, and whether one of them can be tied to
@@ -112,7 +112,7 @@ would move. So the server works out which instance is the requesting person's, f
 | Message code | Means |
 |---|---|
 | `speakers_not_configured` | The admin has not enabled it or saved an address. |
-| `speaker_disabled` | You have Play on speaker switched off on your Account page. |
+| `speaker_disabled` | You have Play on Music Assistant speakers switched off on your Account page. |
 | `speaker_not_connected` | You have not connected a Music Assistant token, or removed it. |
 | `speaker_url_rejected` | The saved URL resolves to an address the server refuses (loopback, link-local). |
 | `speaker_unreachable` | Music Assistant did not answer (`502`), or not in time (`504`). |

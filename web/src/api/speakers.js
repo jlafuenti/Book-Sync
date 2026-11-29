@@ -1,5 +1,5 @@
 /**
- * "Play on speaker" through Music Assistant.
+ * "Play on Music Assistant speakers".
  *
  * Every call goes to Tandem's server, which talks to Music Assistant for us:
  * MA is plain HTTP on the LAN, this app is HTTPS, and MA's token stays on the
@@ -85,7 +85,7 @@ export async function checkSpeakerConnection() {
     return jsonOrThrow(resp, `HTTP ${resp.status}`);
 }
 
-/** Switch Play on speaker on or off for this person; the token is kept either way. */
+/** Switch Play on Music Assistant speakers on or off for this person; the token is kept either way. */
 export async function setSpeakersEnabled(enabled) {
     const resp = await fetchWithAuth(CONNECTION, {
         method: 'PATCH',
@@ -101,13 +101,14 @@ export async function disconnectSpeakers() {
 }
 
 const SPEAKER_ERRORS = {
-    speakers_not_configured: 'Speakers are not set up on this server.',
+    speakers_not_configured: 'Music Assistant speakers are not set up on this server.',
     speaker_unreachable: 'Could not reach Music Assistant. Check that it is running.',
     speaker_auth_failed:
         'Music Assistant refused your Music Assistant token. Connect a new one on your Account page.',
     speaker_not_connected:
         'Your Music Assistant account is not connected any more. Connect it again on your Account page.',
-    speaker_disabled: 'Play on speaker is switched off for your account. Turn it on from your Account page.',
+    speaker_disabled:
+        'Play on Music Assistant speakers is switched off for your account. Turn it on from your Account page.',
     speaker_url_rejected: 'The Music Assistant address is not allowed. Ask your admin to check it.',
     speaker_provider_missing: 'Music Assistant has no Tandem provider installed yet.',
     speaker_provider_unavailable: 'Your Tandem provider in Music Assistant is not available right now.',
@@ -123,5 +124,5 @@ const SPEAKER_ERRORS = {
 
 /** Words for a speaker failure, from the server's stable `detail` code. */
 export function speakerErrorMessage(err) {
-    return SPEAKER_ERRORS[err?.message] || 'Could not play on the speaker. Try again.';
+    return SPEAKER_ERRORS[err?.message] || 'Could not play on the Music Assistant speaker. Try again.';
 }

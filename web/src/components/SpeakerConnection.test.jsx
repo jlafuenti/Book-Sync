@@ -52,7 +52,7 @@ const NOT_LINKED = {
     ...LINKED, player_count: 1, linked: false, link_code: 'speaker_account_not_linked',
 }
 
-const toggle = () => screen.findByLabelText('Play on speaker')
+const toggle = () => screen.findByLabelText('Play on Music Assistant speakers')
 
 describe('SpeakerConnection — when it shows', () => {
     it('is hidden when the admin has not made it available', async () => {

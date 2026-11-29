@@ -38,7 +38,7 @@ beforeEach(() => {
 describe('Music Assistant settings', () => {
     it('hides the address until enabled', async () => {
         render(<MusicAssistantSettings />)
-        const toggle = await screen.findByLabelText('Enable Play on speaker')
+        const toggle = await screen.findByLabelText('Enable Play on Music Assistant speakers')
         await waitFor(() => expect(m.getSettings).toHaveBeenCalled())
         expect(screen.queryByLabelText('Music Assistant URL')).toBeNull()
         fireEvent.click(toggle)
@@ -93,7 +93,7 @@ describe('Music Assistant settings', () => {
 
     it('asks for a URL before testing', async () => {
         render(<MusicAssistantSettings />)
-        fireEvent.click(await screen.findByLabelText('Enable Play on speaker'))
+        fireEvent.click(await screen.findByLabelText('Enable Play on Music Assistant speakers'))
         fireEvent.click(screen.getByRole('button', { name: 'Test address' }))
         expect(await screen.findByText(/Enter the URL first/)).toBeInTheDocument()
         expect(m.test).not.toHaveBeenCalled()

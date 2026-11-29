@@ -47,7 +47,8 @@ function CheckResult({ result, username }) {
 }
 
 /**
- * Speakers on the Account page: this person's own "Play on speaker".
+ * Music Assistant speakers on the Account page: this person's own "Play on
+ * Music Assistant speakers".
  *
  * Shown only when an admin has made the feature available on this server, and
  * never to the demo account (the server refuses it too). It leads with the
@@ -124,7 +125,7 @@ export default function SpeakerConnection({ user }) {
 
     return (
         <>
-            <h2 style={{ fontSize: '1rem' }}>Speakers</h2>
+            <h2 style={{ fontSize: '1rem' }}>Music Assistant speakers</h2>
             <div className="card" data-testid="speaker-connection" style={{ padding: 16, marginBottom: 24 }}>
                 <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
                     <input
@@ -133,7 +134,7 @@ export default function SpeakerConnection({ user }) {
                         disabled={busy}
                         onChange={toggle}
                     />
-                    Play on speaker
+                    Play on Music Assistant speakers
                 </label>
                 <p style={{ fontSize: '0.9rem', marginTop: 6, marginBottom: 12, color: 'var(--text-muted)' }}>
                     Hand the audiobook you are listening to over to a speaker that Music Assistant

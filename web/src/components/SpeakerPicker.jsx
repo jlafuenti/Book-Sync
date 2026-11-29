@@ -7,7 +7,7 @@ import { isDemoUser } from '../roles'
 const STATE_LABEL = { playing: 'Playing', paused: 'Paused', idle: 'Idle' }
 
 /**
- * "Play on speaker": a toolbar button in the full player that lists the
+ * "Play on Music Assistant speakers": a toolbar button in the full player that lists the
  * Music Assistant speakers the server can reach, plus "This device".
  *
  * Offered only when `GET /api/speakers/connection` says all three: the admin
@@ -70,9 +70,9 @@ export default function SpeakerPicker() {
                 className={`btn-icon${remote ? ' active' : ''}`}
                 onClick={() => setOpen((o) => !o)}
                 disabled={!!player.loading}
-                aria-label="Play on speaker"
+                aria-label="Play on Music Assistant speakers"
                 aria-expanded={open}
-                title={remote ? `Playing on ${remote.name}` : 'Play on speaker'}
+                title={remote ? `Playing on ${remote.name}` : 'Play on Music Assistant speakers'}
             >
                 <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
                     <rect x="5" y="2" width="14" height="20" rx="2" />
@@ -89,10 +89,10 @@ export default function SpeakerPicker() {
                     >
                         <span className="speaker-picker-name">This device</span>
                     </button>
-                    {list === null && <div className="speaker-picker-note">Looking for speakers…</div>}
+                    {list === null && <div className="speaker-picker-note">Looking for Music Assistant speakers…</div>}
                     {list?.error && <div className="speaker-picker-note" role="alert">{list.error}</div>}
                     {list && !list.error && !list.configured && (
-                        <div className="speaker-picker-note">Speakers are not set up on this server.</div>
+                        <div className="speaker-picker-note">Music Assistant speakers are not set up on this server.</div>
                     )}
                     {list && !list.error && list.configured && list.players.length === 0 && (
                         <div className="speaker-picker-note">No speakers found in Music Assistant.</div>

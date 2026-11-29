@@ -408,8 +408,8 @@ describe('AccountPage — speakers', () => {
         getSpeakerConnectionMock.mockResolvedValue({ available: true, enabled: false, connected: false })
         renderPage()
         expect(await screen.findByTestId('speaker-connection')).toBeInTheDocument()
-        expect(screen.getByRole('heading', { name: 'Speakers' })).toBeInTheDocument()
-        expect(screen.getByLabelText('Play on speaker')).not.toBeChecked()
+        expect(screen.getByRole('heading', { name: 'Music Assistant speakers' })).toBeInTheDocument()
+        expect(screen.getByLabelText('Play on Music Assistant speakers')).not.toBeChecked()
     })
 
     it('shows nothing when the server does not offer it', async () => {

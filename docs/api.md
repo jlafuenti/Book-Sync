@@ -204,8 +204,8 @@ Two role-scoped responses are worth knowing about because they are not simply al
   reader UI actually needs. `registration_mode` is there because the login screens need it; it is
   also readable without any token at `GET /api/auth/registration`. Secrets are masked as `"********"` in the admin payload and never appear in the trimmed
   one; `hardcover_configured` is a derived boolean, not the token (issue #263), and
-  `music_assistant_configured` means only that an admin enabled Play on speaker and saved an
-  address (whether *this* person connected is `GET /api/speakers/connection`).
+  `music_assistant_configured` means only that an admin enabled Play on Music Assistant speakers
+  and saved an address (whether *this* person connected is `GET /api/speakers/connection`).
 - **Positions** are always scoped to the calling user. There is no route that reads another user's
   position.
 
@@ -232,7 +232,7 @@ other write path, and the rules are non-obvious. **Read
 
 ## Speakers (Music Assistant)
 
-The web player's "Play on speaker" ([music-assistant.md](music-assistant.md)). The server talks to
+The web player's "Play on Music Assistant speakers" ([music-assistant.md](music-assistant.md)). The server talks to
 Music Assistant; a client never does. Every route needs a signed-in session: the `demo` account is
 refused (`403 demo_account_locked`) and an API key is refused (`403 api_key_scope`) — none is on
 the key allow-list, deliberately. Every call to Music Assistant uses **the caller's own** Music

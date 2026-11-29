@@ -161,6 +161,8 @@ describe('speakerErrorMessage', () => {
         const { speakerErrorMessage } = await import('./speakers')
         expect(speakerErrorMessage(new Error('speaker_not_connected'))).toMatch(/Account page/)
         expect(speakerErrorMessage(new Error('speaker_disabled'))).toMatch(/Account page/)
+        expect(speakerErrorMessage(new Error('speaker_disabled'))).toMatch(/^Play on Music Assistant speakers is switched off/)
+        expect(speakerErrorMessage(new Error('speakers_not_configured'))).toBe('Music Assistant speakers are not set up on this server.')
         // The token is the person's own now, not the server's.
         expect(speakerErrorMessage(new Error('speaker_auth_failed'))).toMatch(/your Music Assistant token/i)
     })

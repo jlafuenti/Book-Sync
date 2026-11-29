@@ -3,7 +3,7 @@ import { getSettings, testMusicAssistantConnection, updateSettings } from '../ap
 import '../pages/SystemPage.css'
 
 /**
- * The admin's part of "Play on speaker": whether it exists on this server, and
+ * The admin's part of "Play on Music Assistant speakers": whether it exists on this server, and
  * Music Assistant's address as the Tandem server reaches it.
  *
  * There is no token here. Each person connects their own Music Assistant
@@ -69,7 +69,7 @@ export default function MusicAssistantSettings() {
             <div className="system-form-toggle">
                 <input type="checkbox" id="maEnabledToggle" checked={enabled} onChange={e => setEnabled(e.target.checked)} />
                 <div>
-                    <label htmlFor="maEnabledToggle" className="system-form-toggle-label">Enable Play on speaker</label>
+                    <label htmlFor="maEnabledToggle" className="system-form-toggle-label">Enable Play on Music Assistant speakers</label>
                     <p className="system-form-toggle-hint">People can then turn it on for themselves on their Account page.</p>
                 </div>
             </div>

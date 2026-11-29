@@ -57,7 +57,18 @@ beforeEach(() => {
     m.player = basePlayer()
 })
 
-const button = () => screen.findByRole('button', { name: 'Play on speaker' })
+const button = () => screen.findByRole('button', { name: 'Play on Music Assistant speakers' })
+
+describe('SpeakerPicker — naming', () => {
+    it('says Music Assistant on the button tooltip and while looking', async () => {
+        m.getSpeakers.mockReturnValue(new Promise(() => {}))
+        renderAs()
+        const b = await button()
+        expect(b).toHaveAttribute('title', 'Play on Music Assistant speakers')
+        fireEvent.click(b)
+        expect(await screen.findByText('Looking for Music Assistant speakers…')).toBeInTheDocument()
+    })
+})
 
 describe('SpeakerPicker gating', () => {
     it('shows the button when available, switched on and connected', async () => {
@@ -75,7 +86,7 @@ describe('SpeakerPicker gating', () => {
         renderAs()
         await waitFor(() => expect(m.getSpeakerConnection).toHaveBeenCalled())
         await new Promise((r) => setTimeout(r, 0))
-        expect(screen.queryByRole('button', { name: 'Play on speaker' })).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Play on Music Assistant speakers' })).toBeNull()
         expect(m.getSpeakers).not.toHaveBeenCalled()
     })
 
@@ -83,13 +94,13 @@ describe('SpeakerPicker gating', () => {
         m.getSpeakerConnection.mockRejectedValue(new Error('nope'))
         renderAs()
         await waitFor(() => expect(m.getSpeakerConnection).toHaveBeenCalled())
-        expect(screen.queryByRole('button', { name: 'Play on speaker' })).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Play on Music Assistant speakers' })).toBeNull()
     })
 
     it('never shows it to the demo account, and does not even ask', async () => {
         renderAs('demo')
         await new Promise((r) => setTimeout(r, 0))
-        expect(screen.queryByRole('button', { name: 'Play on speaker' })).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Play on Music Assistant speakers' })).toBeNull()
         expect(m.getSpeakerConnection).not.toHaveBeenCalled()
     })
 })
@@ -132,7 +143,7 @@ describe('SpeakerPicker list', () => {
         m.getSpeakers.mockResolvedValue({ configured: false, players: [] })
         renderAs()
         fireEvent.click(await button())
-        expect(await screen.findByText(/not set up/)).toBeInTheDocument()
+        expect(await screen.findByText('Music Assistant speakers are not set up on this server.')).toBeInTheDocument()
     })
 
     it('"This device" brings a playing book back and keeps it playing', async () => {
