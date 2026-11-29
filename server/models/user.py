@@ -4,7 +4,7 @@ User model for multi-user authentication with role-based access control.
 
 from datetime import datetime
 from typing import Optional
-from sqlalchemy import String, DateTime, Boolean, Integer
+from sqlalchemy import String, DateTime, Boolean, Integer, false
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from database import Base
@@ -56,6 +56,14 @@ class User(Base):
     # after that, since there is no un-offering.
     web_tour_offered_at: Mapped[Optional[datetime]] = mapped_column(
         DateTime, nullable=True
+    )
+
+    # "Play on speaker" (Music Assistant), per person: off until this user
+    # turns it on from the Account page. The server enforces it on every
+    # speaker route (`speaker_disabled`), so it is not only a hidden button.
+    # Turning it off keeps their stored Music Assistant token (migration 0038).
+    speakers_enabled: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=false(),
     )
 
     # Relationships
