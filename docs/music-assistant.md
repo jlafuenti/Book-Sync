@@ -1,12 +1,14 @@
 # Play on Music Assistant speakers
 
-The web player can hand the audiobook it is playing to a speaker — a Cast device, a Sonos, an
-AirPlay receiver, a speaker group — through [Music Assistant](https://music-assistant.io). You pick
-the speaker from the player; the speaker picks up at your saved position; when you come back to
-the browser, it picks up where the speaker left off.
+The web player and the Android app can hand the audiobook they are playing to a speaker — a Cast
+device, a Sonos, an AirPlay receiver, a speaker group — through
+[Music Assistant](https://music-assistant.io). You pick the speaker from the player; the speaker
+picks up at your saved position; when you come back to the browser or the phone, it picks up where
+the speaker left off.
 
-Tandem's **server** does the talking. The browser never contacts Music Assistant: Music Assistant
-is plain HTTP on your LAN, the web app is HTTPS, and Music Assistant tokens stay on the server.
+Tandem's **server** does the talking. Neither the browser nor the phone contacts Music Assistant:
+Music Assistant is plain HTTP on your LAN, the web app is HTTPS, and Music Assistant tokens stay on
+the server.
 
 It is **per person**. The admin decides whether the feature exists and where Music Assistant is;
 each person turns it on for themselves and connects their *own* Music Assistant account, so
@@ -44,7 +46,9 @@ There is no admin token. A Music Assistant token saved by an earlier build of th
 ignored and deleted the next time the System settings are saved; it is not handed to anyone.
 
 **Each person** — on the **Account** page, under **Music Assistant speakers** (shown once the
-admin has enabled it; never for the demo account):
+admin has enabled it; never for the demo account). The Android app's Account screen has the same
+section, editing the same setting; the admin's half stays on the web's System page, and the API key
+for the provider is made on the web (**Connected apps**):
 
 1. Turn on **Play on Music Assistant speakers**. It is off by default, and turning it off later
    keeps the token, so turning it back on is one click.
@@ -104,8 +108,32 @@ would move. So the server works out which instance is the requesting person's, f
 - **A reload ends speaker mode** in the browser. The speaker keeps playing and keeps saving; open
   the book again to continue from wherever it got to. Speaker mode is not restored after a reload
   in this version.
-- Android, read-along following a speaker, and grouping speakers from Tandem are not part of it
-  yet.
+- Read-along following a speaker, Android Auto, and grouping speakers from Tandem are not part of
+  it yet.
+
+### On Android
+
+The same rules, with these differences:
+
+- **The speaker button** sits next to the Cast button in the full player, and only when the
+  feature is on and connected for you (the server says so); otherwise the player is exactly as
+  before. Google Cast and the phone's own or Bluetooth output are untouched.
+- **No download is needed** — unlike Google Cast, the speaker streams from the Tandem server — but
+  **the phone must be online** to drive it. The button is disabled offline, while the player is
+  still restoring its position, and during a Google Cast session.
+- **While a speaker plays,** the phone writes no positions at all: not the heartbeat, the pause or
+  seek save, the half-hourly save, the end-of-book save, nor the save when the player screen
+  closes. Play/pause, skip, seek and volume drive the speaker. Playback speed and the sleep timer
+  are disabled rather than sent to the speaker, and the reader and read-along are hidden.
+  The notification's play button is refused, so the phone cannot start playing over the speaker.
+- **Polling** is every 5 s while the player is on screen and every 30 s otherwise, so speaker mode
+  outlives the player screen and ends on its own when the speaker stops or moves on.
+- **Coming back** ("This phone") stops the speaker, waits for the provider's final write, re-reads
+  the server and seeks the phone there; it carries on playing only if the speaker was playing.
+  Speaker mode is held in memory only: when Android ends the app, it ends, as a reload does on the
+  web, and the speaker carries on saving.
+- **The token** is typed into a field that is never saved on the phone and is cleared once the
+  server accepts it.
 
 ## When it says no
 

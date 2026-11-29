@@ -577,6 +577,23 @@ session. When a speaker does not fetch within about eight seconds of accepting t
 reports an error, the app ends the Cast session, resumes playback on the phone and shows why on
 the player screen (issues #931, #932).
 
+## Music Assistant speakers
+
+A second, separate way out of the phone (issue #966): the speaker button next to the Cast button
+hands the book to a Music Assistant speaker through the Tandem server, which drives Music
+Assistant with the person's own token. It needs no download, but needs the phone online, and it
+appears only when the server reports the feature on and connected for the signed-in person; with
+it off, the player is unchanged. Each person sets it up under Account > Music Assistant speakers
+(the same server setting as the web's Account page; never for the demo account). The admin's half
+is on the web's System page.
+
+The parts: `SpeakerRepository` (the `/api/speakers` routes; an older server's 404 reads as "not
+available"), `SpeakerSession` (the app-wide speaker mode: hand-off, polling, the way back), the
+pure rules in `player/speaker/` and `ui/account/SpeakerConnectionModel`. While a speaker has the
+book the phone writes no positions; how that is enforced is in
+[position-sync-contract.md](position-sync-contract.md), "Playing on a speaker", and the user-facing
+behaviour in [music-assistant.md](music-assistant.md), "On Android".
+
 ## Privacy
 
 The user-facing statement of what leaves the device is **[privacy.md](privacy.md)**, and it is

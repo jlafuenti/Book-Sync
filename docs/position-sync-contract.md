@@ -274,8 +274,8 @@ callbacks onto them, is in
 
 ### Playing on a speaker
 
-The web player can hand its book to a Music Assistant speaker
-([music-assistant.md](music-assistant.md)). Two writers must never fight over
+The web player and the Android player can hand their book to a Music Assistant
+speaker ([music-assistant.md](music-assistant.md)). Two writers must never fight over
 one record, so the hand-off moves the *writer*, not just the audio:
 
 - **Hand-off: pause, flush, then play.** The player pauses, writes its
@@ -298,6 +298,17 @@ one record, so the hand-off moves the *writer*, not just the audio:
   the player leaves speaker mode after two polls and does not send `stop`.
 - **Speaker mode is memory only.** A reload ends it on the web; the speaker
   carries on and keeps writing.
+
+On Android the gate is one check at the top of each of the two functions every
+phone-side position write goes through — `AudioPlayerService`'s
+`saveCurrentPositionForAuto` (heartbeat, 30-min tick, pause/stop, seek flush,
+natural end, Cast switch, disconnect, `onDestroy`) and `PlayerViewModel`'s
+`saveBookmark` (screen teardown) — asking `SpeakerSession.suppressesWritesFor`.
+The gate closes before the hand-off pause, so the hand-off's own awaited write
+(`flushForSpeakerHandOff`) is the only one. `SpeakerWriterGateWiringTest` pins
+the gates and that no other write exists. The way back is applied by the
+service (`watchSpeakerExits`), with the seek flush suppressed, so it works with
+the player screen closed.
 
 ## Re-transcription
 
