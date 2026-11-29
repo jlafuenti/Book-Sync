@@ -16,6 +16,7 @@ import SpeakerConnection from './SpeakerConnection'
 const m = vi.hoisted(() => ({
     get: vi.fn(),
     connect: vi.fn(),
+    check: vi.fn(),
     setEnabled: vi.fn(),
     disconnect: vi.fn(),
 }))
@@ -26,6 +27,7 @@ vi.mock('../api', async (importOriginal) => {
         ...actual,
         getSpeakerConnection: m.get,
         connectSpeakers: m.connect,
+        checkSpeakerConnection: m.check,
         setSpeakersEnabled: m.setEnabled,
         disconnectSpeakers: m.disconnect,
     }
@@ -37,9 +39,18 @@ const OFF = { available: true, enabled: false, connected: false }
 beforeEach(() => {
     m.get.mockReset().mockResolvedValue(OFF)
     m.connect.mockReset()
+    m.check.mockReset()
     m.setEnabled.mockReset().mockImplementation(async (enabled) => ({ ...OFF, enabled }))
     m.disconnect.mockReset().mockResolvedValue({ available: true, enabled: true, connected: false })
 })
+
+const LINKED = {
+    available: true, enabled: true, connected: true, server_version: '2.10.0',
+    player_count: 3, tandem_provider_count: 1, linked: true, link_code: null,
+}
+const NOT_LINKED = {
+    ...LINKED, player_count: 1, linked: false, link_code: 'speaker_account_not_linked',
+}
 
 const toggle = () => screen.findByLabelText('Play on speaker')
 
@@ -133,15 +144,46 @@ describe('SpeakerConnection — the token', () => {
         expect(screen.queryByText(/ma-example-token/)).toBeNull()
     })
 
-    it('says when no Tandem provider can be linked yet', async () => {
-        m.connect.mockResolvedValue({
-            available: true, enabled: true, connected: true, server_version: '2.10.0',
-            player_count: 1, tandem_provider_count: 1, linked: false, link_code: 'speaker_account_not_linked',
-        })
+    it('says plainly when the provider is linked', async () => {
+        m.connect.mockResolvedValue(LINKED)
         render(<SpeakerConnection user={user} />)
         fireEvent.change(await screen.findByLabelText('Music Assistant token'), { target: { value: 't' } })
         fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
-        expect(await screen.findByText(/no Tandem provider linked to your account/)).toBeInTheDocument()
+        const ok = await screen.findByTestId('speaker-connection-facts')
+        expect(ok).toHaveClass('alert', 'alert-success')
+        expect(ok).toHaveTextContent('Your Tandem provider is linked')
+        expect(screen.queryByTestId('speaker-link-problem')).toBeNull()
+    })
+
+    it('a not-linked result is a warning beside the facts, not a success', async () => {
+        m.connect.mockResolvedValue(NOT_LINKED)
+        render(<SpeakerConnection user={user} />)
+        fireEvent.change(await screen.findByLabelText('Music Assistant token'), { target: { value: 't' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
+        const facts = await screen.findByTestId('speaker-connection-facts')
+        expect(facts).toHaveClass('alert-success')
+        expect(facts).toHaveTextContent('Connected to Music Assistant 2.10.0: 1 player, 1 Tandem provider.')
+        expect(facts).not.toHaveTextContent(/linked/i)
+        const problem = screen.getByTestId('speaker-link-problem')
+        expect(problem).toHaveClass('alert', 'alert-warning')
+        expect(problem).not.toHaveClass('alert-success')
+        expect(problem).toHaveTextContent(/No Tandem provider is linked to your account yet/)
+        // Both fixes, with this person's own username, and where MA keeps the provider.
+        expect(problem).toHaveTextContent(/play a Tandem book from Music Assistant for about a minute/i)
+        expect(problem).toHaveTextContent('Tandem alice')
+        expect(problem).toHaveTextContent(/Settings → Music sources/)
+        expect(problem).toHaveTextContent(/not under Player providers/)
+    })
+
+    it('a missing provider is a warning too, with where to add it', async () => {
+        m.connect.mockResolvedValue({ ...NOT_LINKED, tandem_provider_count: 0, link_code: 'speaker_provider_missing' })
+        render(<SpeakerConnection user={user} />)
+        fireEvent.change(await screen.findByLabelText('Music Assistant token'), { target: { value: 't' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Connect' }))
+        const problem = await screen.findByTestId('speaker-link-problem')
+        expect(problem).toHaveClass('alert-warning')
+        expect(problem).toHaveTextContent(/no Tandem provider installed/)
+        expect(problem).toHaveTextContent(/Settings → Music sources/)
     })
 
     it('shows the server reason when the token is refused, and stays not connected', async () => {
@@ -160,5 +202,36 @@ describe('SpeakerConnection — the token', () => {
         await waitFor(() => expect(m.disconnect).toHaveBeenCalled())
         expect(await screen.findByText('Not connected')).toBeInTheDocument()
         expect(screen.queryByRole('button', { name: 'Disconnect' })).toBeNull()
+    })
+})
+
+describe('SpeakerConnection — check connection', () => {
+    it('is offered only once connected', async () => {
+        m.get.mockResolvedValue({ available: true, enabled: true, connected: false })
+        render(<SpeakerConnection user={user} />)
+        await screen.findByLabelText('Music Assistant token')
+        expect(screen.queryByRole('button', { name: 'Check connection' })).toBeNull()
+    })
+
+    it('checks the stored token without pasting it, and shows what it found', async () => {
+        m.get.mockResolvedValue({ available: true, enabled: true, connected: true })
+        m.check.mockResolvedValue(NOT_LINKED)
+        render(<SpeakerConnection user={user} />)
+        fireEvent.click(await screen.findByRole('button', { name: 'Check connection' }))
+        await waitFor(() => expect(m.check).toHaveBeenCalledTimes(1))
+        expect(m.connect).not.toHaveBeenCalled()
+        expect(await screen.findByTestId('speaker-connection-facts')).toHaveTextContent('1 player')
+        expect(screen.getByTestId('speaker-link-problem')).toHaveClass('alert-warning')
+    })
+
+    it('shows the reason when the stored token no longer works', async () => {
+        m.get.mockResolvedValue({ available: true, enabled: true, connected: true })
+        m.check.mockRejectedValue(new Error('Music Assistant refused the token.'))
+        render(<SpeakerConnection user={user} />)
+        fireEvent.click(await screen.findByRole('button', { name: 'Check connection' }))
+        expect(await screen.findByText('Music Assistant refused the token.')).toBeInTheDocument()
+        expect(screen.queryByTestId('speaker-connection-facts')).toBeNull()
+        // Still connected: the check stores and removes nothing.
+        expect(screen.getByText('Connected')).toBeInTheDocument()
     })
 })

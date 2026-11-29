@@ -1,16 +1,49 @@
 import React, { useEffect, useState } from 'react'
 import {
-    connectSpeakers, disconnectSpeakers, getSpeakerConnection, setSpeakersEnabled, speakerErrorMessage,
+    checkSpeakerConnection, connectSpeakers, disconnectSpeakers, getSpeakerConnection, setSpeakersEnabled,
+    speakerErrorMessage,
 } from '../api'
 import { isDemoUser } from '../roles'
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`
 
-function summary(r) {
-    const found = `Connected to Music Assistant ${r.server_version || ''}: ${plural(r.player_count, 'player')}, `
+function facts(r) {
+    return `Connected to Music Assistant ${r.server_version || ''}: ${plural(r.player_count, 'player')}, `
         + `${plural(r.tandem_provider_count, 'Tandem provider')}.`
-    if (r.linked) return found
-    return `${found} ${speakerErrorMessage(new Error(r.link_code))}`
+}
+
+/**
+ * What a connect or check found. The connection facts are a success; a
+ * provider that cannot be tied to this person is a separate caution with the
+ * fix, because a connected token with nothing linked still cannot play.
+ */
+function CheckResult({ result, username }) {
+    return (
+        <>
+            <div className="alert alert-success" data-testid="speaker-connection-facts">
+                {facts(result)}{result.linked ? ' Your Tandem provider is linked.' : ''}
+            </div>
+            {!result.linked && (
+                <div className="alert alert-warning" data-testid="speaker-link-problem" style={{ display: 'block' }}>
+                    {result.link_code === 'speaker_account_not_linked' ? (
+                        <>
+                            <div style={{ fontWeight: 600 }}>No Tandem provider is linked to your account yet.</div>
+                            <div style={{ marginTop: 4 }}>
+                                Either play a Tandem book from Music Assistant for about a minute, or name your
+                                Tandem provider <strong>Tandem {username || 'yourusername'}</strong>.
+                            </div>
+                        </>
+                    ) : (
+                        <div style={{ fontWeight: 600 }}>{speakerErrorMessage(new Error(result.link_code))}</div>
+                    )}
+                    <div style={{ marginTop: 4 }}>
+                        The Tandem provider is in Music Assistant under Settings → Music sources, not under
+                        Player providers.
+                    </div>
+                </div>
+            )}
+        </>
+    )
 }
 
 /**
@@ -30,7 +63,7 @@ export default function SpeakerConnection({ user }) {
     const [token, setToken] = useState('')
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState('')
-    const [result, setResult] = useState('')
+    const [result, setResult] = useState(null)
 
     useEffect(() => {
         if (isDemo) return undefined
@@ -58,7 +91,7 @@ export default function SpeakerConnection({ user }) {
 
     const toggle = (e) => {
         const enabled = e.target.checked
-        setResult('')
+        setResult(null)
         run(async () => setStatus(await setSpeakersEnabled(enabled)))
     }
 
@@ -66,17 +99,26 @@ export default function SpeakerConnection({ user }) {
         e.preventDefault()
         const value = token.trim()
         if (!value || busy) return
-        setResult('')
+        setResult(null)
         run(async () => {
             const r = await connectSpeakers(value)
             setToken('')
             setStatus({ available: r.available, enabled: r.enabled, connected: r.connected })
-            setResult(summary(r))
+            setResult(r)
+        })
+    }
+
+    const check = () => {
+        setResult(null)
+        run(async () => {
+            const r = await checkSpeakerConnection()
+            setStatus({ available: r.available, enabled: r.enabled, connected: r.connected })
+            setResult(r)
         })
     }
 
     const disconnect = () => {
-        setResult('')
+        setResult(null)
         run(async () => setStatus(await disconnectSpeakers()))
     }
 
@@ -106,7 +148,7 @@ export default function SpeakerConnection({ user }) {
                             Music Assistant:{' '}
                             <strong>{status.connected ? 'Connected' : 'Not connected'}</strong>
                         </div>
-                        {result && <div className="alert alert-success">{result}</div>}
+                        {result && <CheckResult result={result} username={user?.username} />}
                         <form onSubmit={connect}>
                             <div className="form-group">
                                 <label htmlFor="ma-user-token">Music Assistant token</label>
@@ -125,19 +167,29 @@ export default function SpeakerConnection({ user }) {
                                     up with an API key of yours (Connected apps, below).
                                 </div>
                             </div>
-                            <div style={{ display: 'flex', gap: 8 }}>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
                                 <button type="submit" className="btn btn-primary" disabled={!token.trim() || busy}>
                                     {busy ? 'Checking…' : 'Connect'}
                                 </button>
                                 {status.connected && (
-                                    <button
-                                        type="button"
-                                        className="btn btn-secondary"
-                                        disabled={busy}
-                                        onClick={disconnect}
-                                    >
-                                        Disconnect
-                                    </button>
+                                    <>
+                                        <button
+                                            type="button"
+                                            className="btn btn-secondary"
+                                            disabled={busy}
+                                            onClick={check}
+                                        >
+                                            Check connection
+                                        </button>
+                                        <button
+                                            type="button"
+                                            className="btn btn-secondary"
+                                            disabled={busy}
+                                            onClick={disconnect}
+                                        >
+                                            Disconnect
+                                        </button>
+                                    </>
                                 )}
                             </div>
                         </form>

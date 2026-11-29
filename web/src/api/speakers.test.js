@@ -90,6 +90,25 @@ describe('speaker api', () => {
         expect(JSON.parse(opts.body)).toEqual({ token: 'ma-example-token' })
     })
 
+    it('checks the stored connection with a POST and no body', async () => {
+        const fetchMock = vi.fn().mockResolvedValue(okJson({ connected: true, linked: true }))
+        vi.stubGlobal('fetch', fetchMock)
+        const { checkSpeakerConnection } = await import('../api')
+        expect(await checkSpeakerConnection()).toEqual({ connected: true, linked: true })
+        const [url, opts] = fetchMock.mock.calls[0]
+        expect(url).toBe('/api/speakers/connection/check')
+        expect(opts.method).toBe('POST')
+        expect(opts.body).toBeUndefined()
+    })
+
+    it('shows the server reason when the stored token is refused', async () => {
+        vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+            ok: false, status: 400, json: async () => ({ detail: 'Music Assistant refused the token.' }),
+        }))
+        const { checkSpeakerConnection } = await import('../api')
+        await expect(checkSpeakerConnection()).rejects.toThrow('Music Assistant refused the token.')
+    })
+
     it('shows the server reason when a token is refused', async () => {
         vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
             ok: false, status: 400, json: async () => ({ detail: 'Music Assistant refused the token.' }),

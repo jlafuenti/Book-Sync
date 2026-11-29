@@ -52,7 +52,10 @@ it; never for the demo account):
    Assistant token** and press **Connect**. Tandem checks it against Music Assistant first and
    says how many players and Tandem providers it can see, and whether one of them can be tied to
    your account yet (see below). A refused token is not saved. The token is stored encrypted and
-   never shown again; **Disconnect** removes it, and deleting your account removes it too.
+   never shown again; **Check connection** runs the same check again with the token on file (after
+   you rename the provider, say) without pasting it; **Disconnect** removes it, and deleting your
+   account removes it too. A token that works but has no provider tied to you yet is shown as a
+   caution with the fix, not as a success: the speakers will not play until it is linked.
 3. Make sure your own Tandem provider is set up in Music Assistant with your own API key.
 
 The speaker button appears in the full player once all three hold: the admin enabled it, you

@@ -75,6 +75,16 @@ export async function connectSpeakers(token) {
     return jsonOrThrow(resp, `HTTP ${resp.status}`);
 }
 
+/**
+ * Run the connect check again with the token already on file: the same answer
+ * as `connectSpeakers`, with nothing pasted and nothing stored. Rejects with the
+ * server's reason when Music Assistant now refuses that token.
+ */
+export async function checkSpeakerConnection() {
+    const resp = await fetchWithAuth(`${CONNECTION}/check`, { method: 'POST' });
+    return jsonOrThrow(resp, `HTTP ${resp.status}`);
+}
+
 /** Switch Play on speaker on or off for this person; the token is kept either way. */
 export async function setSpeakersEnabled(enabled) {
     const resp = await fetchWithAuth(CONNECTION, {
