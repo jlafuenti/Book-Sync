@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from database import get_db
 from models.user import DEMO_ROLE, User, VALID_ROLES
 from models.audit_log import AuditLog
+from services import music_assistant
 from schemas import UserResponse, UserCreateAdmin, UserUpdateAdmin, UserPasswordReset
 from routers.auth import (
     get_admin_user, hash_password, log_audit, get_client_ip, revoke_all_sessions,
@@ -309,6 +310,9 @@ async def delete_user(
         raise HTTPException(status_code=400, detail="Cannot delete your own account")
 
     username = user.username
+    # Their own Music Assistant token (Play on speaker) is a credential-store
+    # row keyed by user id, with no FK to cascade from.
+    await music_assistant.forget_token(db, user.id)
     await db.delete(user)
     await db.flush()
 

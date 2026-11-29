@@ -39,6 +39,7 @@ from rate_limit import (
     registration_attempts,
 )
 from services import invites as invite_service
+from services import music_assistant
 from services import registration
 from utils import utcnow
 
@@ -1429,6 +1430,9 @@ async def delete_me(
         ip_address=get_client_ip(request),
     )
 
+    # The person's own Music Assistant token lives in the credential store,
+    # keyed by user id, with no FK to cascade from: delete it by hand.
+    await music_assistant.forget_token(db, user_id)
     await db.delete(current_user)
     await db.flush()
 
