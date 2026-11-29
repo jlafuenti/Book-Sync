@@ -124,7 +124,13 @@ The same rules, with these differences:
 - **While a speaker plays,** the phone writes no positions at all: not the heartbeat, the pause or
   seek save, the half-hourly save, the end-of-book save, nor the save when the player screen
   closes. Play/pause, skip, seek and volume drive the speaker. Playback speed and the sleep timer
-  are disabled rather than sent to the speaker, and the reader and read-along are hidden.
+  are unavailable while a speaker plays (disabled, not sent to the speaker), and the player
+  screen's reader and read-along buttons are hidden.
+- **The reader is not held back.** The ebook opened from the library during speaker mode still
+  saves its own reading position as it always does. For a paired book that is the same record the
+  speaker's provider writes, so turning pages while a speaker plays can move it until the
+  provider's next write (within 30 s). Read-along following a speaker is not supported yet: the
+  reader does not move with what the speaker is reading.
   The notification's play button is refused, so the phone cannot start playing over the speaker;
   the mini player above the tabs shows "Playing on <speaker>" in place of its play button, and
   tapping it opens the full player.
