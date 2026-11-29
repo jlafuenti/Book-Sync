@@ -47,7 +47,8 @@ ignored and deleted the next time the System settings are saved; it is not hande
 
 **Each person** — on the **Account** page, under **Music Assistant speakers** (shown once the
 admin has enabled it; never for the demo account). The Android app's Account screen has the same
-section, editing the same setting; the admin's half stays on the web's System page, and the API key
+section, right below Google Cast, editing the same setting: a token connected on the web is the one
+the app uses, and the app says a token is saved rather than asking for it again; the admin's half stays on the web's System page, and the API key
 for the provider is made on the web (**Connected apps**):
 
 1. Turn on **Play on Music Assistant speakers**. It is off by default, and turning it off later

@@ -132,4 +132,23 @@ class SpeakerMessagesTest {
         assertEquals("Music Assistant has no Tandem provider installed yet.", warning.title)
         assertNull(warning.body)
     }
+
+    @Test
+    fun `a saved token is said out loud, and replacing it is optional`() {
+        val copy = speakerTokenCopy(connected = true)
+        assertEquals("Connected. A Music Assistant token is saved.", copy.status)
+        assertTrue(copy.help.contains("saved on your Tandem server"))
+        assertTrue(copy.help.contains("You do not need to enter it again"))
+        assertEquals("New Music Assistant token", copy.fieldLabel)
+        assertEquals("Replace", copy.submitLabel)
+    }
+
+    @Test
+    fun `without a token the field asks for one`() {
+        val copy = speakerTokenCopy(connected = false)
+        assertEquals("Not connected. No Music Assistant token is saved.", copy.status)
+        assertTrue(copy.help.startsWith("In Music Assistant, open your profile and create a long-lived token"))
+        assertEquals("Music Assistant token", copy.fieldLabel)
+        assertEquals("Connect", copy.submitLabel)
+    }
 }
