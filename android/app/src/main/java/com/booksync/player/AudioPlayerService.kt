@@ -422,13 +422,13 @@ class AudioPlayerService : MediaLibraryService() {
             resetCastWatchdog()
             attachRemoteMediaClientCallback()
             startCastServer()
-            castPlayer?.let { requestPlayerSwitch(it, savePosition = true) }
+            castPlayer?.let { switchToCast(it, savePosition = true) }
         }
         override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) {
             resetCastWatchdog()
             attachRemoteMediaClientCallback()
             startCastServer()
-            castPlayer?.let { requestPlayerSwitch(it, savePosition = false) }
+            castPlayer?.let { switchToCast(it, savePosition = false) }
         }
         override fun onSessionEnded(session: CastSession, error: Int) {
             resetCastWatchdog()
@@ -650,7 +650,7 @@ class AudioPlayerService : MediaLibraryService() {
             )
             // If a cast session is already active when the service starts, switch immediately
             if (castContext.sessionManager.currentCastSession?.isConnected == true) {
-                requestPlayerSwitch(cast, savePosition = false)
+                switchToCast(cast, savePosition = false)
             }
         } catch (e: Exception) {
             Log.d(TAG, "Cast not available: ${e.message}")
@@ -1055,6 +1055,41 @@ class AudioPlayerService : MediaLibraryService() {
         }
 
     /**
+     * Google Cast takes over (issue #966). Choosing Cast is an explicit choice
+     * to move playback, so when a Music Assistant speaker has the book it comes
+     * back first, the normal "This phone" way — stop the speaker, wait for the
+     * provider's stop-write, re-read the server ([com.booksync.player.speaker.SpeakerSession.leaveForCast])
+     * — and Cast then loads it from where the speaker got to, playing if the
+     * speaker was. Switching straight away would leave the speaker playing too,
+     * and the write gate closed for as long as it did, dropping every Cast
+     * write. Without a speaker this is [requestPlayerSwitch] unchanged.
+     *
+     * The phone does not play in between: the announced exit carries
+     * `resume = false`, and the seek here is the same one [watchSpeakerExits]
+     * makes, applied directly so the switch's snapshot cannot miss it. If Cast
+     * then refuses the book (not downloaded), the phone holds it, paused.
+     */
+    private fun switchToCast(cast: Player, savePosition: Boolean) {
+        val mediaId = mediaLibrarySession?.player?.currentMediaItem?.mediaId
+        if (speakerSession.modeFor(mediaId) == null) {
+            requestPlayerSwitch(cast, savePosition)
+            return
+        }
+        serviceScope.launch(Dispatchers.Main.immediate) {
+            val exit = speakerSession.leaveForCast(mediaId).await()
+            if (exit != null) applySpeakerExit(exit.copy(resume = false))
+            // The Cast session may have ended during the grace wait; then the
+            // phone keeps the book, paused, and there is nothing to switch to.
+            val stillCasting = try {
+                CastContext.getSharedInstance()?.sessionManager?.currentCastSession?.isConnected == true
+            } catch (e: Exception) {
+                false
+            }
+            if (stillCasting) requestPlayerSwitch(cast, savePosition, playOverride = exit?.resume)
+        }
+    }
+
+    /**
      * Asks for the active player to become [newPlayer] — ExoPlayer (local) or
      * CastPlayer (Chromecast).
      *
@@ -1074,8 +1109,12 @@ class AudioPlayerService : MediaLibraryService() {
      * lookup, so a later request can never overtake an earlier one and each
      * snapshot sees the player the previous switch left behind. `serviceScope`
      * is cancelled in `onDestroy`, which drops any switch still waiting.
+     *
+     * [playOverride], when set, replaces the outgoing player's "was playing":
+     * coming back from a Music Assistant speaker for Cast ([switchToCast]) the
+     * phone's player sat paused, and it is the speaker's state that carries on.
      */
-    private fun requestPlayerSwitch(newPlayer: Player, savePosition: Boolean) {
+    private fun requestPlayerSwitch(newPlayer: Player, savePosition: Boolean, playOverride: Boolean? = null) {
         serviceScope.launch(Dispatchers.Main.immediate) {
             playerSwitchMutex.withLock {
                 val session = mediaLibrarySession ?: return@withLock
@@ -1089,7 +1128,7 @@ class AudioPlayerService : MediaLibraryService() {
                         lastKnownCastPositionMs = lastKnownCastPositionMs,
                         playWhenReady = currentPlayer.playWhenReady,
                         playbackState = currentPlayer.playbackState,
-                    ),
+                    ).let { d -> if (playOverride == null) d else d.copy(shouldPlay = playOverride) },
                 )
                 // Going to Cast, the book is whatever is playing (or was, before
                 // an earlier cast). Coming back, CastPlayer's own item carries the

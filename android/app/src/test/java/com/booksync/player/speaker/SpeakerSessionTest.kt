@@ -528,4 +528,52 @@ class SpeakerSessionTest {
         assertFalse(session.suppressesWritesFor("pair_7"))
     }
 
+
+    // ---- Google Cast takes over -----------------------------------------
+
+    @Test
+    fun `Cast taking over comes back the normal way and says whether to carry on`() = sessionTest { session ->
+        stubPlay()
+        stubCommands()
+        serverPosition = ServerPosition(audioPositionMs = 222_000, deviceId = "music-assistant:abc")
+        val exits = mutableListOf<SpeakerExit>()
+        backgroundScope.launch(UnconfinedTestDispatcher(testScheduler)) { session.exits.collect { exits += it } }
+        session.cast().join()
+        events.clear()
+        val stoppedAt = testScheduler.currentTime
+
+        val back = session.leaveForCast("pair_7").await()
+
+        // Stop, the grace for the provider's stop-write, re-read: "This phone".
+        assertEquals(listOf("command:stop", "read-server"), events)
+        assertEquals(stoppedAt + SpeakerModeRules.STOP_GRACE_MS, serverReads.single())
+        assertNull(session.mode.value)
+        assertFalse(session.suppressesWritesFor("pair_7"))
+        // The caller learns the speaker was playing, so Cast carries on...
+        assertEquals(SpeakerExit("pair_7", 12, 222_000L, resume = true), back)
+        // ...but the announced exit does not start the phone: Cast plays it.
+        assertEquals(listOf(SpeakerExit("pair_7", 12, 222_000L, resume = false)), exits)
+    }
+
+    @Test
+    fun `Cast taking over another book leaves the speaker alone`() = sessionTest { session ->
+        stubPlay()
+        stubCommands()
+        session.cast().join()
+
+        assertNull(session.leaveForCast("pair_8").await())
+        assertNull(session.leaveForCast(null).await())
+
+        coVerify(exactly = 0) { speakers.command(any(), "stop", any(), any()) }
+        assertTrue(session.suppressesWritesFor("pair_7"))
+    }
+
+    @Test
+    fun `Cast taking over with no speaker does nothing`() = sessionTest { session ->
+        stubCommands()
+        assertNull(session.leaveForCast("pair_7").await())
+        coVerify(exactly = 0) { speakers.command(any(), any(), any(), any()) }
+        assertTrue(serverReads.isEmpty())
+    }
+
 }

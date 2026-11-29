@@ -160,4 +160,26 @@ class SpeakerWriterGateWiringTest {
         )
     }
 
+
+    @Test
+    fun `Google Cast taking over brings the book back from the speaker first`() {
+        val listener = service.substring(service.indexOf("private val castSessionListener"))
+        for (callback in listOf("override fun onSessionStarted(", "override fun onSessionResumed(")) {
+            val cb = body(listener, callback)
+            assertTrue(
+                "$callback must go through switchToCast, which leaves speaker mode before Cast loads " +
+                    "the book; switching straight to the CastPlayer would leave the speaker playing and " +
+                    "the write gate closed for as long as it does.",
+                cb.contains("switchToCast(") && !cb.contains("requestPlayerSwitch("),
+            )
+        }
+        val toCast = body(service, "private fun switchToCast(")
+        val leave = toCast.indexOf("speakerSession.leaveForCast(")
+        assertTrue("switchToCast must ask SpeakerSession.leaveForCast", leave >= 0)
+        assertTrue(
+            "…and wait for it (stop, grace, re-read) before the switch",
+            toCast.indexOf(".await()", leave) in leave until toCast.lastIndexOf("requestPlayerSwitch("),
+        )
+    }
+
 }

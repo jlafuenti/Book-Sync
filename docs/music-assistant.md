@@ -126,6 +126,12 @@ The same rules, with these differences:
   closes. Play/pause, skip, seek and volume drive the speaker. Playback speed and the sleep timer
   are disabled rather than sent to the speaker, and the reader and read-along are hidden.
   The notification's play button is refused, so the phone cannot start playing over the speaker.
+- **Starting Google Cast while a speaker has the book** moves the book to Cast: the phone first
+  comes back from the speaker exactly as "This phone" does (stops it, waits for the provider's final
+  write, re-reads the server), then Cast loads the book from there, playing if the speaker was. Cast
+  still needs the book downloaded; if it is not, the speaker is stopped all the same and the book
+  stays on the phone, paused. The other way round stays closed: the speaker button is disabled
+  during a Cast session.
 - **Polling** is every 5 s while the player is on screen and every 30 s otherwise, so speaker mode
   outlives the player screen and ends on its own when the speaker stops or moves on.
 - **Coming back** ("This phone") stops the speaker, waits for the provider's final write, re-reads

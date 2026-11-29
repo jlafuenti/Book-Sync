@@ -7,7 +7,9 @@ import com.booksync.data.repository.SpeakerResult
 import com.booksync.di.ApplicationScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -241,6 +243,25 @@ class SpeakerSession @Inject constructor(
         transition.withLock {
             val resume = _mode.value?.isPlaying == true
             leaveLocked(resume = resume, stopSpeaker = true)
+        }
+    }
+
+    /**
+     * Google Cast is taking over [mediaId]: choosing Cast is choosing to move
+     * the book, so come back exactly as "This phone" does — stop the speaker,
+     * wait the grace for the provider's stop-write, re-read the server — and
+     * only then may Cast load it. The way back is announced on [exits] with
+     * `resume = false` (the phone must not start; Cast plays), and the exit
+     * returned here carries whether the speaker was playing, for Cast to carry
+     * on. Null, and nothing done, when no speaker has [mediaId].
+     *
+     * Runs in the session's scope, not the caller's, so a service torn down
+     * mid-wait cannot leave the write gate closed.
+     */
+    fun leaveForCast(mediaId: String?): Deferred<SpeakerExit?> = scope.async {
+        transition.withLock {
+            val m = modeFor(mediaId) ?: return@withLock null
+            leaveLocked(resume = false, stopSpeaker = true)?.copy(resume = m.isPlaying)
         }
     }
 

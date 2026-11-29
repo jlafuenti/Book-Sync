@@ -311,7 +311,10 @@ The gate closes before the hand-off pause, so the hand-off's own awaited write
 (`flushForSpeakerHandOff`) is the only one. `SpeakerWriterGateWiringTest` pins
 the gates and that no other write exists. The way back is applied by the
 service (`watchSpeakerExits`), with the seek flush suppressed, so it works with
-the player screen closed.
+the player screen closed. A Google Cast session starting while a speaker has the book
+goes the same way back first (`switchToCast` awaits `SpeakerSession.leaveForCast`)
+and only then switches to Cast, so the gate is open again before Cast's own
+writes begin.
 
 ## Re-transcription
 
