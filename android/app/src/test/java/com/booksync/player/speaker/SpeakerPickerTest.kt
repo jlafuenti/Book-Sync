@@ -4,6 +4,7 @@ import com.booksync.data.remote.dto.SpeakerListResponse
 import com.booksync.data.remote.dto.SpeakerPlayerDto
 import com.booksync.data.repository.SpeakerResult
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -83,4 +84,21 @@ class SpeakerPickerTest {
         assertFalse(speakerTransportEnabled(mode, isOnline = false))
         assertFalse(speakerTransportEnabled(mode.copy(connecting = true), isOnline = true))
     }
+
+    @Test
+    fun `the mini player says where the book is instead of offering play`() {
+        val mode = SpeakerMode(
+            playerId = "a", name = "Kitchen", mediaId = "pair_7", audiobookId = 12, state = "paused",
+            positionS = 0.0, sampledAtMs = 0, durationS = 0.0, volume = null, connecting = false,
+            misses = 0, errors = 0, seenOurs = true,
+        )
+        // Paused on the speaker too: play from the phone is refused either way.
+        assertEquals("Playing on Kitchen", miniPlayerSpeakerLine("pair_7", mode))
+        assertEquals("Connecting to Kitchen…", miniPlayerSpeakerLine("pair_7", mode.copy(connecting = true)))
+        // Another book in the mini player, or no speaker: the ordinary button.
+        assertNull(miniPlayerSpeakerLine("pair_8", mode))
+        assertNull(miniPlayerSpeakerLine(null, mode))
+        assertNull(miniPlayerSpeakerLine("pair_7", null))
+    }
+
 }

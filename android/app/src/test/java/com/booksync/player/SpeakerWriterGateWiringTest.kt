@@ -182,4 +182,21 @@ class SpeakerWriterGateWiringTest {
         )
     }
 
+
+    @Test
+    fun `the mini player says the book is on a speaker instead of a dead play button`() {
+        val mini = code(source("com/booksync/ui/components/MiniPlayerBar.kt"))
+        assertTrue(
+            "MiniPlayerBar must follow SpeakerSession.mode: play is refused for the book on a speaker, " +
+                "so a play button there would silently do nothing.",
+            mini.contains("speakerSession.mode.collectAsState()"),
+        )
+        val line = mini.indexOf("miniPlayerSpeakerLine(")
+        val button = mini.indexOf("IconButton(")
+        assertTrue(
+            "The speaker line (miniPlayerSpeakerLine) must be decided before, and replace, the play button",
+            line >= 0 && button > line && mini.substring(line, button).contains("if ("),
+        )
+    }
+
 }

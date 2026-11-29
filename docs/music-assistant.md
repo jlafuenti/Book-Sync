@@ -125,7 +125,9 @@ The same rules, with these differences:
   seek save, the half-hourly save, the end-of-book save, nor the save when the player screen
   closes. Play/pause, skip, seek and volume drive the speaker. Playback speed and the sleep timer
   are disabled rather than sent to the speaker, and the reader and read-along are hidden.
-  The notification's play button is refused, so the phone cannot start playing over the speaker.
+  The notification's play button is refused, so the phone cannot start playing over the speaker;
+  the mini player above the tabs shows "Playing on <speaker>" in place of its play button, and
+  tapping it opens the full player.
 - **Starting Google Cast while a speaker has the book** moves the book to Cast: the phone first
   comes back from the speaker exactly as "This phone" does (stops it, waits for the provider's final
   write, re-reads the server), then Cast loads the book from there, playing if the speaker was. Cast

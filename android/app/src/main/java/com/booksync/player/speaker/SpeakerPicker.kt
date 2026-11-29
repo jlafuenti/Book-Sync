@@ -44,6 +44,16 @@ fun speakerStatusLine(mode: SpeakerMode): String = when {
 }
 
 /**
+ * What the mini player shows in place of its play/pause button while a
+ * speaker has the book it is showing ([mediaId]); null for the ordinary
+ * button. The phone refuses play for that book, so a play button there would
+ * do nothing; the line says why, and tapping the bar opens the full player,
+ * whose controls drive the speaker.
+ */
+fun miniPlayerSpeakerLine(mediaId: String?, mode: SpeakerMode?): String? =
+    mode?.takeIf { mediaId != null && it.mediaId == mediaId }?.let(::speakerStatusLine)
+
+/**
  * Whether the speaker button can be pressed.
  *
  * Not while the restore seek is parked ([loading]): the phone's position is
