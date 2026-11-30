@@ -47,7 +47,9 @@ operator must do by hand rather than read about afterwards.
   their own Music Assistant long-lived token, which the server checks against Music Assistant before
   storing it encrypted and never sends back (`GET`/`PUT`/`PATCH`/`DELETE /api/speakers/connection`);
   **Check connection** runs the same check again with the token on file and stores nothing (`POST
-  /api/speakers/connection/check`). Turning it off keeps the token; deleting an account deletes it.
+  /api/speakers/connection/check`). Once a token is saved the section says so and hides the field, on
+  the web and in the app alike, because the token is shared; **Replace token** opens an empty one.
+  Turning it off keeps the token; deleting an account deletes it.
   The server does the talking, through `GET /api/speakers`, `POST /api/speakers/{player_id}/play`,
   `GET /api/speakers/{player_id}/state` and `POST /api/speakers/{player_id}/command`, always with
   the requesting person's token; switched off is `speaker_disabled` and no token is

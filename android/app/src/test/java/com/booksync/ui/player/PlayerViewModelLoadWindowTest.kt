@@ -83,6 +83,7 @@ class PlayerViewModelLoadWindowTest {
         coverArtHelper = mockk(relaxed = true),
         networkMonitor = mockk(relaxed = true),
         castSessionMonitor = relaxedCastMonitor(),
+        speakerSession = idleSpeakerSession(),
         savedStateHandle = SavedStateHandle(args),
     )
 

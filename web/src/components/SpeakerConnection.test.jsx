@@ -139,8 +139,9 @@ describe('SpeakerConnection — the token', () => {
         await waitFor(() => expect(m.connect).toHaveBeenCalledWith('ma-example-token'))
         expect(await screen.findByText(/Music Assistant 2\.10\.0/)).toBeInTheDocument()
         expect(screen.getByText(/3 players/)).toBeInTheDocument()
-        expect(screen.getByText('Connected')).toBeInTheDocument()
-        expect(screen.getByLabelText('Music Assistant token')).toHaveValue('')
+        expect(screen.getByText('Connected. A Music Assistant token is saved.')).toBeInTheDocument()
+        // The field goes away with the token it held: nothing is left to read.
+        expect(screen.queryByLabelText('Music Assistant token')).toBeNull()
         expect(screen.queryByText(/ma-example-token/)).toBeNull()
     })
 
@@ -232,6 +233,71 @@ describe('SpeakerConnection — check connection', () => {
         expect(await screen.findByText('Music Assistant refused the token.')).toBeInTheDocument()
         expect(screen.queryByTestId('speaker-connection-facts')).toBeNull()
         // Still connected: the check stores and removes nothing.
-        expect(screen.getByText('Connected')).toBeInTheDocument()
+        expect(screen.getByText('Connected. A Music Assistant token is saved.')).toBeInTheDocument()
+    })
+})
+
+describe('SpeakerConnection — a token already on file', () => {
+    const CONNECTED = { available: true, enabled: true, connected: true }
+
+    it('says a token is saved and asks for nothing', async () => {
+        m.get.mockResolvedValue(CONNECTED)
+        render(<SpeakerConnection user={user} />)
+        expect(await screen.findByText('Connected. A Music Assistant token is saved.')).toBeInTheDocument()
+        expect(screen.getByText(/You do not need to enter it again/)).toBeInTheDocument()
+        expect(screen.queryByLabelText('Music Assistant token')).toBeNull()
+        expect(screen.queryByLabelText('New Music Assistant token')).toBeNull()
+        expect(screen.queryByRole('button', { name: 'Connect' })).toBeNull()
+        expect(screen.getByRole('button', { name: 'Check connection' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Replace token' })).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Disconnect' })).toBeInTheDocument()
+    })
+
+    it('Replace token opens an empty field, and Cancel closes it without sending', async () => {
+        m.get.mockResolvedValue(CONNECTED)
+        render(<SpeakerConnection user={user} />)
+        fireEvent.click(await screen.findByRole('button', { name: 'Replace token' }))
+        const field = screen.getByLabelText('New Music Assistant token')
+        expect(field).toHaveValue('')
+        expect(screen.getByRole('button', { name: 'Replace' })).toBeDisabled()
+        fireEvent.change(field, { target: { value: 'ma-example-token' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+        expect(screen.queryByLabelText('New Music Assistant token')).toBeNull()
+        expect(m.connect).not.toHaveBeenCalled()
+        // Opening it again does not bring the abandoned value back.
+        fireEvent.click(screen.getByRole('button', { name: 'Replace token' }))
+        expect(screen.getByLabelText('New Music Assistant token')).toHaveValue('')
+    })
+
+    it('Replace sends the new token and closes the field', async () => {
+        m.get.mockResolvedValue(CONNECTED)
+        m.connect.mockResolvedValue(LINKED)
+        render(<SpeakerConnection user={user} />)
+        fireEvent.click(await screen.findByRole('button', { name: 'Replace token' }))
+        fireEvent.change(screen.getByLabelText('New Music Assistant token'), { target: { value: 'ma-example-token' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Replace' }))
+        await waitFor(() => expect(m.connect).toHaveBeenCalledWith('ma-example-token'))
+        expect(await screen.findByTestId('speaker-connection-facts')).toBeInTheDocument()
+        expect(screen.queryByLabelText('New Music Assistant token')).toBeNull()
+    })
+
+    it('a refused replacement keeps the field open and the old token connected', async () => {
+        m.get.mockResolvedValue(CONNECTED)
+        m.connect.mockRejectedValue(new Error('Music Assistant refused the token.'))
+        render(<SpeakerConnection user={user} />)
+        fireEvent.click(await screen.findByRole('button', { name: 'Replace token' }))
+        fireEvent.change(screen.getByLabelText('New Music Assistant token'), { target: { value: 'bad' } })
+        fireEvent.click(screen.getByRole('button', { name: 'Replace' }))
+        expect(await screen.findByText('Music Assistant refused the token.')).toBeInTheDocument()
+        expect(screen.getByLabelText('New Music Assistant token')).toBeInTheDocument()
+        expect(screen.getByText('Connected. A Music Assistant token is saved.')).toBeInTheDocument()
+    })
+
+    it('disconnecting brings back the first-time field', async () => {
+        m.get.mockResolvedValue(CONNECTED)
+        render(<SpeakerConnection user={user} />)
+        fireEvent.click(await screen.findByRole('button', { name: 'Disconnect' }))
+        expect(await screen.findByLabelText('Music Assistant token')).toBeInTheDocument()
+        expect(screen.getByRole('button', { name: 'Connect' })).toBeInTheDocument()
     })
 })

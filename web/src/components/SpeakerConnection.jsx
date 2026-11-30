@@ -54,14 +54,17 @@ function CheckResult({ result, username }) {
  * never to the demo account (the server refuses it too). It leads with the
  * person's own switch, off by default; the token controls appear once it is
  * on. The token is the person's own Music Assistant long-lived token, checked
- * by the server before it is stored, and never sent back: the field always
- * starts empty. Switching off keeps the token, so switching on again is one
+ * by the server before it is stored, and never sent back. With a token on
+ * file the page says so and shows no field at all (the token may have been
+ * saved from the app, and nobody should think it has to be typed again);
+ * "Replace token" opens an empty one. Switching off keeps the token, so switching on again is one
  * click; connecting a token does not switch the feature on by itself.
  */
 export default function SpeakerConnection({ user }) {
     const isDemo = isDemoUser(user)
     const [status, setStatus] = useState(null)
     const [token, setToken] = useState('')
+    const [replacing, setReplacing] = useState(false)
     const [busy, setBusy] = useState(false)
     const [error, setError] = useState('')
     const [result, setResult] = useState(null)
@@ -104,9 +107,15 @@ export default function SpeakerConnection({ user }) {
         run(async () => {
             const r = await connectSpeakers(value)
             setToken('')
+            setReplacing(false)
             setStatus({ available: r.available, enabled: r.enabled, connected: r.connected })
             setResult(r)
         })
+    }
+
+    const cancelReplace = () => {
+        setToken('')
+        setReplacing(false)
     }
 
     const check = () => {
@@ -120,6 +129,7 @@ export default function SpeakerConnection({ user }) {
 
     const disconnect = () => {
         setResult(null)
+        cancelReplace()
         run(async () => setStatus(await disconnectSpeakers()))
     }
 
@@ -145,55 +155,77 @@ export default function SpeakerConnection({ user }) {
 
                 {status.enabled && (
                     <>
-                        <div style={{ fontSize: '0.9rem', marginBottom: 8 }}>
-                            Music Assistant:{' '}
-                            <strong>{status.connected ? 'Connected' : 'Not connected'}</strong>
-                        </div>
-                        {result && <CheckResult result={result} username={user?.username} />}
-                        <form onSubmit={connect}>
-                            <div className="form-group">
-                                <label htmlFor="ma-user-token">Music Assistant token</label>
-                                <input
-                                    id="ma-user-token"
-                                    type="password"
-                                    className="form-input"
-                                    autoComplete="off"
-                                    placeholder={status.connected ? 'Paste a new token to replace it' : ''}
-                                    value={token}
-                                    onChange={(e) => setToken(e.target.value)}
-                                />
-                                <div style={{ color: 'var(--text-muted)', fontSize: '0.8rem', marginTop: 4 }}>
-                                    In Music Assistant, open your profile and create a long-lived token,
-                                    then paste it here. Music Assistant also needs the Tandem provider set
-                                    up with an API key of yours (Connected apps, below).
+                        {status.connected ? (
+                            <>
+                                <div style={{ fontSize: '0.9rem', fontWeight: 600, color: 'var(--success)' }}>
+                                    Connected. A Music Assistant token is saved.
                                 </div>
+                                <p style={{ fontSize: '0.8rem', marginTop: 4, marginBottom: 8, color: 'var(--text-muted)' }}>
+                                    It is kept on your Tandem server and works on the web and in the
+                                    app. You do not need to enter it again.
+                                </p>
+                            </>
+                        ) : (
+                            <div style={{ fontSize: '0.9rem', marginBottom: 8 }}>
+                                Music Assistant: <strong>Not connected</strong>
                             </div>
+                        )}
+                        {result && <CheckResult result={result} username={user?.username} />}
+                        {(!status.connected || replacing) && (
+                            <form onSubmit={connect}>
+                                <div className="form-group">
+                                    <label htmlFor="ma-user-token">
+                                        {status.connected ? 'New Music Assistant token' : 'Music Assistant token'}
+                                    </label>
+                                    <input
+                                        id="ma-user-token"
+                                        type="password"
+                                        className="form-input"
+                                        autoComplete="off"
+                                        value={token}
+                                        onChange={(e) => setToken(e.target.value)}
+                                    />
+                                    <div style={{ color: 'var(--text-muted)', fontSize: '0.8rem', marginTop: 4 }}>
+                                        In Music Assistant, open your profile and create a long-lived token,
+                                        then paste it here. Music Assistant also needs the Tandem provider set
+                                        up with an API key of yours (Connected apps, below).
+                                    </div>
+                                </div>
+                                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
+                                    <button type="submit" className="btn btn-primary" disabled={!token.trim() || busy}>
+                                        {busy ? 'Checking…' : status.connected ? 'Replace' : 'Connect'}
+                                    </button>
+                                    {status.connected && (
+                                        <button
+                                            type="button"
+                                            className="btn btn-secondary"
+                                            disabled={busy}
+                                            onClick={cancelReplace}
+                                        >
+                                            Cancel
+                                        </button>
+                                    )}
+                                </div>
+                            </form>
+                        )}
+                        {status.connected && !replacing && (
                             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-                                <button type="submit" className="btn btn-primary" disabled={!token.trim() || busy}>
-                                    {busy ? 'Checking…' : 'Connect'}
+                                <button type="button" className="btn btn-secondary" disabled={busy} onClick={check}>
+                                    Check connection
                                 </button>
-                                {status.connected && (
-                                    <>
-                                        <button
-                                            type="button"
-                                            className="btn btn-secondary"
-                                            disabled={busy}
-                                            onClick={check}
-                                        >
-                                            Check connection
-                                        </button>
-                                        <button
-                                            type="button"
-                                            className="btn btn-secondary"
-                                            disabled={busy}
-                                            onClick={disconnect}
-                                        >
-                                            Disconnect
-                                        </button>
-                                    </>
-                                )}
+                                <button
+                                    type="button"
+                                    className="btn btn-secondary"
+                                    disabled={busy}
+                                    onClick={() => setReplacing(true)}
+                                >
+                                    Replace token
+                                </button>
+                                <button type="button" className="btn btn-secondary" disabled={busy} onClick={disconnect}>
+                                    Disconnect
+                                </button>
                             </div>
-                        </form>
+                        )}
                     </>
                 )}
             </div>

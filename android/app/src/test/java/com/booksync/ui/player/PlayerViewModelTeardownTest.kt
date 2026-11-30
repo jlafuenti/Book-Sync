@@ -72,6 +72,7 @@ class PlayerViewModelTeardownTest {
             coverArtHelper = mockk(relaxed = true),
         networkMonitor = mockk(relaxed = true),
         castSessionMonitor = relaxedCastMonitor(),
+            speakerSession = idleSpeakerSession(),
             savedStateHandle = SavedStateHandle(mapOf("pairId" to 42)),
         )
         advanceUntilIdle()
@@ -108,6 +109,7 @@ class PlayerViewModelTeardownTest {
             coverArtHelper = mockk(relaxed = true),
         networkMonitor = mockk(relaxed = true),
         castSessionMonitor = relaxedCastMonitor(),
+            speakerSession = idleSpeakerSession(),
             savedStateHandle = SavedStateHandle(mapOf("audiobookId" to 17)),
         )
         advanceUntilIdle() // restore completes; the write gate is open
