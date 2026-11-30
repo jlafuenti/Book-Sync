@@ -792,6 +792,51 @@ def test_watchtower_only_touches_containers_that_opt_in():
     )
 
 
+_WATCHTOWER_SCOPE_LABEL = "com.centurylinklabs.watchtower.scope="
+
+
+def test_watchtower_has_its_own_scope_so_it_removes_no_other_watchtower():
+    """
+    `--label-enable` limits what Watchtower *updates*, not which other
+    Watchtowers it *removes*. On every start — including after it updates
+    itself — Watchtower stops and deletes every other Watchtower in its scope,
+    with its image, and every instance without a scope shares one scope.
+    The unscoped demo Watchtower deleted the host's own Watchtower this way,
+    and that one stayed gone for weeks.
+
+    The guard: the demo Watchtower carries a scope label of its own (other
+    instances read a container's scope from that label, not from its
+    arguments), and every service it updates carries the same scope, since
+    a scoped instance ignores containers outside its scope.
+    """
+    services = _services(_DEMO_TEMPLATE)
+    watchtower_name = next(name for name in services if "watchtower" in name.lower())
+
+    scope_lines = [
+        line for line in services[watchtower_name] if _WATCHTOWER_SCOPE_LABEL in line
+    ]
+    assert scope_lines, (
+        "The demo watchtower has no com.centurylinklabs.watchtower.scope label. "
+        "Unscoped, it deletes every other unscoped Watchtower on the Docker host "
+        "each time it starts."
+    )
+    scope = scope_lines[0].split(_WATCHTOWER_SCOPE_LABEL, 1)[1].strip().strip("\"'")
+    assert scope and scope != "none", (
+        f"The demo watchtower's scope is {scope!r}; an empty or 'none' scope is the "
+        "shared unscoped group, which is exactly what this label must avoid."
+    )
+
+    expected = f"{_WATCHTOWER_SCOPE_LABEL}{scope}"
+    for name, body in services.items():
+        text = "\n".join(body)
+        if "com.centurylinklabs.watchtower.enable=true" not in text:
+            continue
+        assert expected in text, (
+            f"Service {name!r} opts in to Watchtower but is not in its scope "
+            f"({scope!r}); the scoped demo Watchtower would never update it."
+        )
+
+
 _DEMO_TRANSCRIBE_OVERRIDE = os.path.join(_REPO_ROOT, "docker-compose.demo.transcribe.yml")
 
 
