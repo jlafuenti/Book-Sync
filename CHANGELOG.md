@@ -113,6 +113,9 @@ operator must do by hand rather than read about afterwards.
 
 ### Fixed
 
+- Sorting the web Library by Series while it is filtered to one series now orders the books by
+  their number in that series. Books whose first series is a sub-series came out clumped by
+  sub-series instead (#975).
 - After the forced password reset, the web went to the login screen without saying why. It now
   says the password changed and to sign in again (#962).
 - The metadata PATCH for an ebook or audiobook now says when the row was saved but the file could
