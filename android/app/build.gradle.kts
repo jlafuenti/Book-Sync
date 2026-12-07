@@ -295,7 +295,7 @@ dependencies {
     implementation("com.google.android.material:material:1.14.0")
 
     // Compose
-    implementation(platform("androidx.compose:compose-bom:2026.11.01"))
+    implementation(platform("androidx.compose:compose-bom:2026.12.00"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.ui:ui-tooling-preview")
@@ -304,8 +304,8 @@ dependencies {
     implementation("androidx.navigation:navigation-compose:2.10.2")
 
     // Hilt (Dependency Injection)
-    implementation("com.google.dagger:hilt-android:2.60.1")
-    ksp("com.google.dagger:hilt-compiler:2.60.1")
+    implementation("com.google.dagger:hilt-android:2.61")
+    ksp("com.google.dagger:hilt-compiler:2.61")
     implementation("androidx.hilt:hilt-navigation-compose:1.4.0")
 
     // Networking (Retrofit + OkHttp)
@@ -362,7 +362,7 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     // mockk mocks final Kotlin classes (NetworkMonitor, TokenManager) and suspend
     // functions, which is what makes ViewModels unit-testable off-device.
-    testImplementation("io.mockk:mockk:1.14.12")
+    testImplementation("io.mockk:mockk:1.14.13")
     // Counts requests, which is what the refresh-recursion bug is about
     // (issue #143): a unit test can assert "exactly one refresh POST" in a way
     // a mocked Chain cannot.
@@ -383,7 +383,7 @@ dependencies {
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.10.2")
     androidTestImplementation("androidx.test.ext:junit:1.3.0")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.7.0")
-    androidTestImplementation(platform("androidx.compose:compose-bom:2026.11.01"))
+    androidTestImplementation(platform("androidx.compose:compose-bom:2026.12.00"))
     androidTestImplementation("androidx.compose.ui:ui-test-junit4")
     debugImplementation("androidx.compose.ui:ui-tooling")
     debugImplementation("androidx.compose.ui:ui-test-manifest")
