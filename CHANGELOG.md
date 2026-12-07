@@ -110,6 +110,9 @@ operator must do by hand rather than read about afterwards.
   "Varies — leave blank to keep each" when they differ. A shared series opens in "Add or update
   this series" mode so an unchanged list is never replaced. A prefilled field left as it was is
   not sent, so saving does not rewrite every file for nothing; a blank field still means keep.
+- Dependency updates from Dependabot: on the server FastAPI 0.165.1, Uvicorn 0.55, lxml 6.2,
+  rapidfuzz 3.14.7, pydantic-settings 2.16.4 and packaging 26.4 (from #983). httpx stays on 0.28:
+  audible 0.13.1 caps it below 0.29, so the 0.29 bump in that PR cannot install.
 
 ### Fixed
 
