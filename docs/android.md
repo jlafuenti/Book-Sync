@@ -562,7 +562,7 @@ Upload `app/build/outputs/mapping/release/mapping.txt` to Play for every release
 keep a copy: it is what turns both a Vitals report and a user-shared log into named frames. A
 report from a version whose mapping was never kept is close to unusable.
 
-## Casting
+## Google Cast
 
 Audio can be cast to a Chromecast, but only a **downloaded** book. A receiver cannot send a bearer
 token, so the phone serves its own copy of the file to the speaker over the local network
@@ -570,12 +570,30 @@ token, so the phone serves its own copy of the file to the speaker over the loca
 control channel is outbound from the phone, but the speaker's fetch is a new connection *to* the
 phone, so a network that isolates speakers (for example, on their own VLAN) must allow them to
 reach the phone on the **cast port**. The port is **8484** by default and can be changed under
-Account > Casting (1024-65535; applied at the next cast), which also shows the address the
+Account > Google Cast (1024-65535; applied at the next cast), which also shows the address the
 speaker fetches from. If that port is busy the phone falls back to a random one for that session
 and says so on the same screen; a firewall rule for the configured port will not cover that
 session. When a speaker does not fetch within about eight seconds of accepting the load, or
 reports an error, the app ends the Cast session, resumes playback on the phone and shows why on
 the player screen (issues #931, #932).
+
+## Music Assistant speakers
+
+A second, separate way out of the phone (issue #966): the speaker button next to the Cast button
+hands the book to a Music Assistant speaker through the Tandem server, which drives Music
+Assistant with the person's own token. It needs no download, but needs the phone online, and it
+appears only when the server reports the feature on and connected for the signed-in person; with
+it off, the player is unchanged. Each person sets it up under Account > Music Assistant speakers,
+right below Google Cast (the same server setting as the web's Account page, so a token connected
+on the web is already there and the screen says so; never for the demo account). The admin's half
+is on the web's System page.
+
+The parts: `SpeakerRepository` (the `/api/speakers` routes; an older server's 404 reads as "not
+available"), `SpeakerSession` (the app-wide speaker mode: hand-off, polling, the way back), the
+pure rules in `player/speaker/` and `ui/account/SpeakerConnectionModel`. While a speaker has the
+book the phone writes no positions; how that is enforced is in
+[position-sync-contract.md](position-sync-contract.md), "Playing on a speaker", and the user-facing
+behaviour in [music-assistant.md](music-assistant.md), "On Android".
 
 ## Privacy
 

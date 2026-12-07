@@ -17,6 +17,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -35,6 +36,9 @@ import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.OpenInBrowser
 import com.booksync.player.castAddressLine
 import com.booksync.player.castFallbackLine
+import com.booksync.player.speaker.speakerConnectionFacts
+import com.booksync.player.speaker.speakerLinkWarning
+import com.booksync.player.speaker.speakerTokenCopy
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.focus.onFocusChanged
@@ -53,6 +57,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -125,9 +130,10 @@ fun AccountScreen(
     onClearAllDownloads: () -> Unit = {},
     onReplayTour: () -> Unit = {},
     viewModel: AccountViewModel = hiltViewModel(),
+    speakerViewModel: SpeakerConnectionViewModel = hiltViewModel(),
 ) {
     val colors = Tandem.colors
-    val autoCleanupEbooks     by viewModel.autoCleanupEbooks.collectAsState()
+    val autoCleanupEbooks    by viewModel.autoCleanupEbooks.collectAsState()
     val autoCleanupAudiobooks by viewModel.autoCleanupAudiobooks.collectAsState()
     val syncMapWithEbook      by viewModel.syncMapWithEbook.collectAsState()
     val syncMapWifiOnly       by viewModel.syncMapWifiOnly.collectAsState()
@@ -144,6 +150,13 @@ fun AccountScreen(
     // Issue #963: the shared demo account cannot change itself; the server
     // refuses it, so the controls are not offered.
     val canChangeAccount = canChangeOwnAccount(user?.role)
+
+    val speakerModel = speakerViewModel.model
+    val speakerUi by speakerModel.state.collectAsState()
+    LaunchedEffect(user?.role, user != null) {
+        val known = user ?: return@LaunchedEffect
+        speakerModel.load(isDemo = !canChangeOwnAccount(known.role))
+    }
     var showChangePassword     by remember { mutableStateOf(false) }
     var confirmLogout          by remember { mutableStateOf(false) }
     var confirmLogoutAll       by remember { mutableStateOf(false) }
@@ -286,7 +299,9 @@ fun AccountScreen(
         // an item below the fold is not composed, so scroll to it first.
         val tour: TourViewModel = hiltViewModel(LocalContext.current as ComponentActivity)
         val tourState by tour.controller.state.collectAsState()
-        val wantedSection = (tourState as? TourState.Running)?.step?.anchor?.let { accountSectionIndex(it) }
+        val wantedSection = (tourState as? TourState.Running)?.step?.anchor?.let {
+            accountSectionIndex(it, speakerSectionVisible = speakerUi.visible)
+        }
         val listState = rememberLazyListState()
         LaunchedEffect(wantedSection) {
             wantedSection?.let { listState.animateScrollToItem(it) }
@@ -450,8 +465,24 @@ fun AccountScreen(
                 }
             }
 
-            item { SectionTitle("Casting") }
+            item { SectionTitle("Google Cast") }
             item { CastSettingsCard() }
+
+            // Issue #966: right below Google Cast, the other way to play on a
+            // speaker. Only once an admin has made it available, never for the
+            // demo account (not even asked), and only after the user is known,
+            // so a demo visitor is never mistaken for an ordinary one. It comes
+            // and goes, so accountSectionIndex is told whether it is shown.
+            if (speakerUi.visible) {
+                item { SectionTitle("Music Assistant speakers") }
+                item {
+                    SpeakerConnectionCard(
+                        ui = speakerUi,
+                        username = user?.username,
+                        model = speakerModel,
+                    )
+                }
+            }
 
             item { SectionTitle("Diagnostics") }
             item {
@@ -756,6 +787,134 @@ private fun CastSettingsCard(viewModel: CastSettingsViewModel = hiltViewModel())
             color = colors.textMuted,
             fontSize = 12.sp,
         )
+    }
+}
+
+/**
+ * "Play on Music Assistant speakers" (issue #966), mirroring the web's
+ * `SpeakerConnection.jsx`: this person's switch first, and the token controls
+ * once it is on.
+ *
+ * The token lives only in this composition: `remember`, never
+ * `rememberSaveable`, so it is not written into saved instance state, and it is
+ * cleared as soon as the server accepts it. The server never sends it back,
+ * so the field always starts empty.
+ */
+@Composable
+private fun SpeakerConnectionCard(
+    ui: SpeakerConnectionUi,
+    username: String?,
+    model: SpeakerConnectionModel,
+) {
+    val colors = Tandem.colors
+    val status = ui.status ?: return
+    var token by remember { mutableStateOf("") }
+    // A token saved from the web is the one this app uses too, so with one on
+    // file the field stays out of the way until the person asks to replace it.
+    var replacing by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
+    val copy = speakerTokenCopy(status.connected)
+    val showField = !status.connected || replacing
+
+    fun connect() {
+        focusManager.clearFocus()
+        model.connect(token) {
+            token = ""
+            replacing = false
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(Tandem.shapes.card)
+            .background(colors.bgCard),
+    ) {
+        ToggleRow(
+            title = "Play on Music Assistant speakers",
+            description = "Hand the audiobook you are listening to over to a speaker that Music " +
+                "Assistant plays to, from the full player.",
+            checked = status.enabled,
+            onCheckedChange = { if (!ui.busy) model.setEnabled(it) },
+        )
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            ui.error?.let { Text(it, color = colors.statusError, fontSize = 13.sp) }
+            if (!ui.showTokenControls) return@Column
+
+            Text(
+                copy.status,
+                color = if (status.connected) colors.statusSuccess else colors.textPrimary,
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+            )
+            ui.result?.let { result ->
+                Text(speakerConnectionFacts(result), color = colors.statusSuccess, fontSize = 13.sp)
+                speakerLinkWarning(result, username)?.let { warning ->
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            warning.title,
+                            color = colors.statusWarning,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        )
+                        warning.body?.let { Text(it, color = colors.textPrimary, fontSize = 12.sp) }
+                        Text(warning.where, color = colors.textSecondary, fontSize = 12.sp)
+                    }
+                }
+            }
+            Text(copy.help, color = colors.textMuted, fontSize = 12.sp)
+            if (showField) {
+                OutlinedTextField(
+                    value = token,
+                    onValueChange = { token = it },
+                    label = { Text(copy.fieldLabel) },
+                    singleLine = true,
+                    enabled = !ui.busy,
+                    visualTransformation = PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Password,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { connect() }),
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                if (showField) {
+                    Button(onClick = { connect() }, enabled = token.isNotBlank() && !ui.busy) {
+                        Text(if (ui.busy) "Checking…" else copy.submitLabel)
+                    }
+                }
+                if (status.connected && replacing) {
+                    TextButton(
+                        onClick = {
+                            token = ""
+                            replacing = false
+                        },
+                        enabled = !ui.busy,
+                    ) {
+                        Text("Cancel")
+                    }
+                }
+                if (status.connected && !replacing) {
+                    TextButton(onClick = { model.check() }, enabled = !ui.busy) {
+                        Text("Check connection")
+                    }
+                    TextButton(onClick = { replacing = true }, enabled = !ui.busy) {
+                        Text("Replace token")
+                    }
+                    TextButton(onClick = { model.disconnect() }, enabled = !ui.busy) {
+                        Text("Disconnect")
+                    }
+                }
+            }
+        }
     }
 }
 
