@@ -1,9 +1,9 @@
-fastapi==0.165.0
+fastapi==0.165.1
 # FastAPI's own floor is only starlette>=0.46.0 — pin starlette explicitly so
 # the resolved version keeps the multipart-parser fixes (PYSEC-2026-1943/-1941,
 # request.form() max_files/max_fields bounds landed by 1.3.1). See issue #157.
 starlette==1.10.0
-uvicorn[standard]==0.54.0
+uvicorn[standard]==0.55.0
 sqlalchemy[asyncio]==2.1.9
 asyncpg==0.32.0
 alembic==1.20.1
@@ -31,21 +31,21 @@ ebooklib==0.21
 # defusedxml is now imported directly for the stdlib XML call sites. A dependency
 # whose *behaviour* is a security property should not be a version pip happened
 # to pick: libxml2 already drifted 2.11.9 -> 2.14.6 under us while unpinned.
-lxml==6.1.3
+lxml==6.2.1
 defusedxml==0.7.1
 mobi==0.4.1
 beautifulsoup4==4.15.0
 mutagen==1.48.1
 nltk==3.10.4
-rapidfuzz==3.14.6
+rapidfuzz==3.14.7
 pydantic[email]==2.14.4
-pydantic-settings==2.16.3
-httpx==0.28.1
+pydantic-settings==2.16.4
+httpx==0.29.0
 # The update check (issue #463) compares release versions with packaging.version,
 # so `0.10.0` sorts after `0.9.0`. Pinned because nothing else in this file pulls
 # it in: it only imported locally because dev tooling (pytest) brings it along,
 # which would have passed every test and failed in the production image.
-packaging==26.3
+packaging==26.4
 markdownify==1.2.4
 slowapi==0.1.10
 audible==0.13.1
