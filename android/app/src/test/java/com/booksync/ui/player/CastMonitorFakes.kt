@@ -19,3 +19,16 @@ internal fun relaxedCastMonitor(
 ): CastSessionMonitor = mockk<CastSessionMonitor>(relaxed = true).also {
     every { it.castFailure } returns failure
 }
+
+/**
+ * A [com.booksync.player.speaker.SpeakerSession] with no speaker and the
+ * feature unavailable (issue #966): what every player test that is not about
+ * speakers wants. A real session rather than a mock, because the view model
+ * reads its StateFlows; its relaxed repository answers "not offered".
+ */
+internal fun idleSpeakerSession(): com.booksync.player.speaker.SpeakerSession =
+    com.booksync.player.speaker.SpeakerSession(
+        speakers = mockk(relaxed = true),
+        positions = mockk(relaxed = true),
+        scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Unconfined),
+    )

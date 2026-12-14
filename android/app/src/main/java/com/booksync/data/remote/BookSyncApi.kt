@@ -1,6 +1,14 @@
 package com.booksync.data.remote
 
 import com.booksync.data.remote.dto.QueueItemResponse
+import com.booksync.data.remote.dto.SpeakerCommandRequest
+import com.booksync.data.remote.dto.SpeakerConnectRequest
+import com.booksync.data.remote.dto.SpeakerConnectionResult
+import com.booksync.data.remote.dto.SpeakerConnectionStatus
+import com.booksync.data.remote.dto.SpeakerEnableRequest
+import com.booksync.data.remote.dto.SpeakerListResponse
+import com.booksync.data.remote.dto.SpeakerPlayRequest
+import com.booksync.data.remote.dto.SpeakerStateResponse
 import com.booksync.data.remote.dto.TranscriptionStatusResponse
 import okhttp3.MultipartBody
 import retrofit2.Response
@@ -316,4 +324,50 @@ interface BookSyncApi {
     /** List all active queue items (pending + processing). Used by Home "In Queue" section. */
     @GET("api/transcription/queue")
     suspend fun getTranscriptionQueue(): List<QueueItemResponse>
+
+    // ============ Speakers (Music Assistant, issue #966) ============
+    //
+    // `server/routers/speakers.py`. The phone never talks to Music Assistant:
+    // the server does, with this person's own Music Assistant token. Every
+    // route refuses the demo account (403) and an older server has none of
+    // them (404); `SpeakerRepository` turns both into "not available".
+
+    /** `{available, enabled, connected}` for the signed-in person. Reads Tandem's database only. */
+    @GET("api/speakers/connection")
+    suspend fun getSpeakerConnection(): SpeakerConnectionStatus
+
+    /** Check this person's Music Assistant token, then store it (encrypted, server-side). */
+    @PUT("api/speakers/connection")
+    suspend fun connectSpeakers(@Body request: SpeakerConnectRequest): SpeakerConnectionResult
+
+    /** The `PUT` check again, with the token already on file. Stores nothing. */
+    @POST("api/speakers/connection/check")
+    suspend fun checkSpeakerConnection(): SpeakerConnectionResult
+
+    /** This person's switch. Off keeps the token. */
+    @PATCH("api/speakers/connection")
+    suspend fun setSpeakersEnabled(@Body request: SpeakerEnableRequest): SpeakerConnectionStatus
+
+    /** Forget this person's Music Assistant token. */
+    @DELETE("api/speakers/connection")
+    suspend fun disconnectSpeakers(): SpeakerConnectionStatus
+
+    @GET("api/speakers")
+    suspend fun getSpeakers(): SpeakerListResponse
+
+    /** Start the audiobook on the speaker, from the server's saved position. */
+    @POST("api/speakers/{playerId}/play")
+    suspend fun playOnSpeaker(
+        @Path("playerId") playerId: String,
+        @Body request: SpeakerPlayRequest,
+    ): SpeakerStateResponse
+
+    @GET("api/speakers/{playerId}/state")
+    suspend fun getSpeakerState(@Path("playerId") playerId: String): SpeakerStateResponse
+
+    @POST("api/speakers/{playerId}/command")
+    suspend fun speakerCommand(
+        @Path("playerId") playerId: String,
+        @Body request: SpeakerCommandRequest,
+    ): SpeakerStateResponse
 }

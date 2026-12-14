@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.FormatListBulleted
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
@@ -65,6 +66,19 @@ import com.booksync.player.PlaybackFailure
 import com.booksync.player.PlaybackOffsets
 import com.booksync.player.PlaybackRecovery
 import com.booksync.player.castFailureMessage
+import com.booksync.data.remote.dto.SpeakerPlayerDto
+import com.booksync.player.speaker.HandOff
+import com.booksync.player.speaker.SpeakerMode
+import com.booksync.player.speaker.SpeakerPickerState
+import com.booksync.player.speaker.SpeakerSession
+import com.booksync.player.speaker.SpeakerTarget
+import com.booksync.player.speaker.speakerButtonEnabled
+import com.booksync.player.speaker.speakerPickerState
+import com.booksync.player.speaker.speakerStateLabel
+import com.booksync.player.speaker.speakerStatusLine
+import com.booksync.player.speaker.speakerTransportEnabled
+import androidx.lifecycle.compose.LifecycleStartEffect
+import kotlin.math.roundToInt
 import com.booksync.player.playbackFailureFor
 import com.booksync.player.toUri
 import com.booksync.ui.theme.Tandem
@@ -127,6 +141,7 @@ class PlayerViewModel @Inject constructor(
     private val coverArtHelper: com.booksync.auto.CoverArtHelper,
     networkMonitor: com.booksync.data.util.NetworkMonitor,
     private val castSessionMonitor: com.booksync.cast.CastSessionMonitor,
+    private val speakerSession: SpeakerSession,
     savedStateHandle: SavedStateHandle,
 ) : ViewModel() {
 
@@ -145,6 +160,132 @@ class PlayerViewModel @Inject constructor(
     // audiobookId is set when launched from standalone player route (player/standalone/{audiobookId})
     private val standaloneAudiobookId: Int = savedStateHandle.get<Int>("audiobookId") ?: -1
     val isStandalone: Boolean get() = standaloneAudiobookId > 0
+
+    // ---- Play on Music Assistant speakers (issue #966) ----------------------
+    //
+    // The speaker session is the process's, not this screen's: speaker mode
+    // outlives the player screen, and while it lasts the provider in Music
+    // Assistant writes the position, not this phone. Everything here is either
+    // a read of it or a hand-over to it.
+
+    /** The media id every position writer is gated on — the id the service's player holds. */
+    private val playerMediaId: String
+        get() = if (isStandalone) MediaId.Audiobook(standaloneAudiobookId).value else MediaId.Pair(pairId).value
+
+    /**
+     * Whether to show the speaker button at all: the server says the admin made
+     * it available, this person switched it on, and connected a token. False
+     * until it answers, and false on any failure (an older server, offline, the
+     * demo account), so with the feature off the player is exactly as before.
+     */
+    private val _speakersOffered = MutableStateFlow(false)
+    val speakersOffered: StateFlow<Boolean> = _speakersOffered.asStateFlow()
+
+    /** The speaker that has a book, if any; the screen compares its media id with [speakerModeFor]. */
+    val speakerMode: StateFlow<SpeakerMode?> = speakerSession.mode
+    val speakerError: StateFlow<String?> = speakerSession.error
+
+    private val _speakerPicker = MutableStateFlow<SpeakerPickerState>(SpeakerPickerState.Loading)
+    val speakerPicker: StateFlow<SpeakerPickerState> = _speakerPicker.asStateFlow()
+
+    /** [mode] if it is this screen's book on the speaker, else null. */
+    fun speakerModeFor(mode: SpeakerMode?): SpeakerMode? = mode?.takeIf { it.mediaId == playerMediaId }
+
+    /** The picker opened: ask the server which speakers Music Assistant has. */
+    fun loadSpeakers() {
+        _speakerPicker.value = SpeakerPickerState.Loading
+        viewModelScope.launch {
+            _speakerPicker.value = speakerPickerState(speakerSession.listSpeakers())
+        }
+    }
+
+    /** Hand this book to [player]. See [SpeakerSession.castToSpeaker] for the order of things. */
+    fun playOnSpeaker(player: SpeakerPlayerDto) {
+        val target = speakerTarget() ?: return
+        speakerSession.castToSpeaker(
+            target = target,
+            player = player,
+            handOff = { knownMs -> flushForSpeakerHandOff(knownMs) },
+            resumeLocal = { withContext(kotlinx.coroutines.Dispatchers.Main.immediate) { controller?.play() } },
+        )
+    }
+
+    /** "This phone": stop the speaker and carry on here (AudioPlayerService applies the position). */
+    fun returnToPhone() {
+        if (speakerSession.modeFor(playerMediaId) != null) speakerSession.returnToPhone()
+    }
+
+    fun setSpeakerVolume(volume: Int) {
+        if (speakerSession.modeFor(playerMediaId) != null) speakerSession.setVolume(volume)
+    }
+
+    fun clearSpeakerError() = speakerSession.clearError()
+
+    /** The player screen is (or is not) showing: the speaker is polled every 5 s, or every 30 s. */
+    fun setSpeakerObserved(observed: Boolean) = speakerSession.setObserved(observed)
+
+    private fun speakerTarget(): SpeakerTarget? {
+        val durationS = _durationMs.value / 1000.0
+        _standaloneAudio.value?.let { audio ->
+            return SpeakerTarget(standaloneMediaId(audio), audio.id, "audiobook", audio.id, durationS)
+        }
+        val pair = _pair.value ?: return null
+        return SpeakerTarget(MediaId.Pair(pair.id).value, pair.audiobookId, "pair", pair.id, durationS)
+    }
+
+    /**
+     * The hand-off's flush: pause the phone, then write its position through the
+     * ordinary save path and **return only once the write is done** — Music
+     * Assistant resumes from the server's copy, and the last heartbeat may be 30
+     * s old (docs/position-sync-contract.md, "Playing on a speaker").
+     *
+     * The one position write this screen makes besides [saveBookmark], and the
+     * reason it is here rather than in AudioPlayerService: the speaker must not
+     * be asked to play until this write has landed, so it has to be awaited, and
+     * the service's writes are fire-and-forget. The speaker gate is already
+     * closed when this runs, so the service's own write for this pause is
+     * suppressed and this is the only one. A user command, so it claims the
+     * format, and a session boundary, so it logs.
+     *
+     * [knownPositionMs] is set when one speaker is swapped for another: the
+     * first speaker's position, which the phone's player has not been moved to
+     * yet. Nothing is written when the restore has not happened and nothing has
+     * played, since the phone then knows no position the server lacks.
+     */
+    private suspend fun flushForSpeakerHandOff(knownPositionMs: Long?): HandOff {
+        val (positionMs, wasPlaying) = withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+            val ctrl = controller
+            val playing = ctrl?.isPlaying == true
+            ctrl?.pause()
+            val pos = knownPositionMs ?: when {
+                pendingSeekPosition >= 0 -> pendingSeekPosition
+                ctrl != null && ctrl.isConnected -> ctrl.currentPosition
+                else -> _positionMs.value
+            }
+            pos to playing
+        }
+        if (knownPositionMs == null && !bookmarkLoaded && !wasPlaying) return HandOff(positionMs, wasPlaying)
+        val standalone = _standaloneAudio.value
+        if (standalone != null) {
+            repository.savePlaybackPositionStandalone(
+                audiobookId = standalone.id,
+                audioPositionMs = positionMs.toInt(),
+                claimFormat = true,
+                pushToServer = true,
+                durationMs = _durationMs.value.takeIf { it > 0 },
+            )
+        } else {
+            repository.savePlaybackPosition(
+                pairId = pairId,
+                audioPositionMs = positionMs.toInt(),
+                appendToLog = true,
+                claimFormat = true,
+                pushToServer = true,
+            )
+        }
+        _positionMs.value = positionMs
+        return HandOff(positionMs, wasPlaying)
+    }
 
     private val _pair = MutableStateFlow<BookPairEntity?>(null)
     val pair = _pair.asStateFlow()
@@ -419,6 +560,7 @@ class PlayerViewModel @Inject constructor(
 
     init {
         observeCastFailure()
+        viewModelScope.launch { _speakersOffered.value = speakerSession.isOffered() }
         // Check for process-local sentence sync position (bypasses server race condition)
         val pendingSeek = SyncState.pendingAudioSeekMs
         if (pendingSeek > 0) {
@@ -820,6 +962,16 @@ class PlayerViewModel @Inject constructor(
         positionPollingJob = viewModelScope.launch {
             while (true) {
                 delay(500)
+                // A speaker has this book: show where it is, not the phone's
+                // paused clock (issue #966). Still writes nothing.
+                val onSpeaker = speakerSession.modeFor(playerMediaId)
+                if (onSpeaker != null) {
+                    speakerSession.positionMsFor(playerMediaId)?.let { _positionMs.value = it }
+                    _isPlaying.value = onSpeaker.isPlaying
+                    if (onSpeaker.durationS > 0) _durationMs.value = (onSpeaker.durationS * 1000).toLong()
+                    updateCurrentChapterIndex(_positionMs.value)
+                    continue
+                }
                 val ctrl = controller ?: continue
                 if (ctrl.isConnected) {
                     // While the restore seek is parked (issue #706) the
@@ -884,6 +1036,11 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun togglePlayback() {
+        // On a speaker, play/pause is the speaker's (issue #966).
+        if (speakerSession.modeFor(playerMediaId) != null) {
+            speakerSession.togglePlayPause()
+            return
+        }
         val ctrl = controller ?: return
         if (ctrl.isPlaying) {
             announceUserPause(ctrl)
@@ -900,6 +1057,12 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun seekTo(positionMs: Long) {
+        // On a speaker, a seek (and so a chapter skip) is one `seek` command.
+        if (speakerSession.modeFor(playerMediaId) != null) {
+            speakerSession.seekTo(positionMs / 1000.0)
+            _positionMs.value = positionMs
+            return
+        }
         // Ignored while the restore seek is parked (issue #706): the parked
         // seek would override it at STATE_READY anyway, and a skip computed
         // from the buffering controller's 0 is not a position at all.
@@ -947,12 +1110,20 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun skipForward() {
+        if (speakerSession.modeFor(playerMediaId) != null) {
+            speakerSession.skipBy(PlaybackOffsets.SKIP_MS / 1000.0)
+            return
+        }
         val ctrl = controller ?: return
         if (pendingSeekPosition >= 0) return  // see seekTo (issue #706)
         seekTo(PlaybackOffsets.skipForwardPosition(ctrl.currentPosition, ctrl.duration))
     }
 
     fun skipBackward() {
+        if (speakerSession.modeFor(playerMediaId) != null) {
+            speakerSession.skipBy(-PlaybackOffsets.SKIP_MS / 1000.0)
+            return
+        }
         val ctrl = controller ?: return
         if (pendingSeekPosition >= 0) return  // see seekTo (issue #706)
         seekTo(PlaybackOffsets.skipBackPosition(ctrl.currentPosition))
@@ -1111,6 +1282,10 @@ class PlayerViewModel @Inject constructor(
      *   silently inheriting whatever the last one happened to use.
      */
     private fun saveBookmark(appendToLog: Boolean = false, claimFormat: Boolean) {
+        // A Music Assistant speaker has this book (issue #966): its provider is
+        // the only writer, and this screen's position is the speaker's, shown,
+        // not ours to save. Covers the teardown flush in onCleared.
+        if (speakerSession.suppressesWritesFor(playerMediaId)) return
         if (isStandalone) {
             // Write gate (issue #142): no save until the restore has been
             // *attempted* — a save issued first would write ~0 with a fresh
@@ -1261,6 +1436,20 @@ fun PlayerScreen(
     val downloadProgress   by viewModel.downloadProgress.collectAsState()
     val downloadError      by viewModel.downloadError.collectAsState()
     val playbackFailure    by viewModel.playbackError.collectAsState()
+    // Play on Music Assistant speakers (issue #966). With the feature off,
+    // speakersOffered stays false and no speaker mode exists, so everything
+    // below that reads these is exactly as it was.
+    val speakersOffered    by viewModel.speakersOffered.collectAsState()
+    val anySpeakerMode     by viewModel.speakerMode.collectAsState()
+    val speakerError       by viewModel.speakerError.collectAsState()
+    val speakerPicker      by viewModel.speakerPicker.collectAsState()
+    val speakerMode        = viewModel.speakerModeFor(anySpeakerMode)
+
+    // Poll the speaker every 5 s while this screen is showing, slowly otherwise.
+    LifecycleStartEffect(Unit) {
+        viewModel.setSpeakerObserved(true)
+        onStopOrDispose { viewModel.setSpeakerObserved(false) }
+    }
 
     // Reports to the walkthrough that this pair's player is open, paused at
     // the synced sentence (issue #597 Track B, `TourStep` "player_paused").
@@ -1286,11 +1475,16 @@ fun PlayerScreen(
     // Issue #171: an undownloaded book streams, so "downloaded" is no longer the
     // question the transport controls should be asking. The rules are pure and
     // live in PlayerTransportState.kt — Compose is not unit-testable here.
-    val transportEnabled = transportEnabled(isDownloaded, isOnline, isCasting)
+    val localTransportEnabled = transportEnabled(isDownloaded, isOnline, isCasting)
+    // On a speaker (issue #966) the transport drives the speaker through the
+    // server: it needs the connection, not the download.
+    val transportEnabled = speakerMode?.let { speakerTransportEnabled(it, isOnline) } ?: localTransportEnabled
     // Issue #706: until a streamed book is ready, the restore seek is parked and
     // the player is at 0. Play stays available (ExoPlayer holds it and the
     // parked seek lands first); anything that seeks waits.
-    val seekEnabled = transportEnabled && !loading
+    val seekEnabled = transportEnabled && (speakerMode != null || !loading)
+    // Speed and the sleep timer are the phone's player's; a speaker plays at 1×.
+    val phoneOnlyEnabled = transportEnabled && speakerMode == null
     val canCast          = castAvailable(isDownloaded)
     val downloadHint     = downloadHintMessage(isDownloaded, isOnline)
 
@@ -1355,8 +1549,24 @@ fun PlayerScreen(
                                 }
                             ),
                     )
-                    // Switch to Reader (not available for standalone audiobooks — no paired ebook)
-                    if (!isStandalone) {
+                    // Play on Music Assistant speakers (issue #966): an extra choice
+                    // next to Cast, never instead of it. Shown only when the server
+                    // says the admin made it available and this person switched it
+                    // on and connected; otherwise nothing here changes.
+                    if ((speakersOffered || speakerMode != null) && (pair != null || standaloneAudio != null)) {
+                        SpeakerPickerButton(
+                            mode = speakerMode,
+                            enabled = speakerMode != null || speakerButtonEnabled(loading, isCasting, isOnline),
+                            picker = speakerPicker,
+                            onOpen = { viewModel.loadSpeakers() },
+                            onChoose = { viewModel.playOnSpeaker(it) },
+                            onThisPhone = { viewModel.returnToPhone() },
+                        )
+                    }
+                    // Switch to Reader (not available for standalone audiobooks — no paired ebook).
+                    // Neither it nor read-along while a speaker has the book: both would
+                    // start this phone writing (or playing) alongside the speaker.
+                    if (!isStandalone && speakerMode == null) {
                         IconButton(
                             onClick = { viewModel.stopAndSave(); onSwitchToReader(positionMs) },
                             modifier = Modifier.tourAnchor(TourAnchor.PlayerSwitchToReader),
@@ -1533,6 +1743,35 @@ fun PlayerScreen(
                 }
             }
 
+            // ── Music Assistant speaker (issue #966) ─────────────────────────
+            speakerMode?.let { mode ->
+                Spacer(Modifier.height(10.dp))
+                SpeakerModeCard(
+                    mode = mode,
+                    enabled = transportEnabled,
+                    onThisPhone = { viewModel.returnToPhone() },
+                    onVolume = { viewModel.setSpeakerVolume(it) },
+                )
+            }
+            speakerError?.takeIf { speakersOffered || speakerMode != null }?.let { message ->
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(Tandem.shapes.input)
+                        .background(colors.statusError.copy(alpha = 0.15f))
+                        .padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(Icons.Default.Warning, null, tint = colors.statusError, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.size(8.dp))
+                    Text(message, color = colors.statusError, fontSize = 13.sp, modifier = Modifier.weight(1f))
+                    IconButton(onClick = { viewModel.clearSpeakerError() }, modifier = Modifier.size(24.dp)) {
+                        Icon(Icons.Default.Close, "Dismiss", tint = colors.statusError, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+
             // ── Playback failure (issue #475) ────────────────────────────────
             // Sits directly above the transport, because the transport is what
             // the listener is staring at when nothing happens. It used to stay
@@ -1676,7 +1915,7 @@ fun PlayerScreen(
                 ) {
                     // Loading ring around the play icon (issue #706); the
                     // button itself stays pressable.
-                    if (loading) {
+                    if (if (speakerMode != null) speakerMode.connecting else loading) {
                         CircularProgressIndicator(
                             modifier = Modifier.fillMaxSize().semantics { contentDescription = "Loading" },
                             color = Color.White,
@@ -1719,7 +1958,7 @@ fun PlayerScreen(
                     modifier = Modifier
                         .clip(Tandem.shapes.pill)
                         .background(colors.bgCard)
-                        .clickable(enabled = transportEnabled) { viewModel.cycleSpeed() }
+                        .clickable(enabled = phoneOnlyEnabled) { viewModel.cycleSpeed() }
                         .padding(horizontal = 18.dp, vertical = 8.dp),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -1729,7 +1968,7 @@ fun PlayerScreen(
                 Spacer(Modifier.width(24.dp))
 
                 // Sleep timer icon — tinted when active
-                IconButton(onClick = { showSleepSheet = true }, enabled = transportEnabled) {
+                IconButton(onClick = { showSleepSheet = true }, enabled = phoneOnlyEnabled) {
                     Icon(
                         Icons.Default.NightsStay,
                         "Sleep timer",
@@ -1989,3 +2228,156 @@ internal fun historyDeviceSuffix(deviceName: String?, deviceId: String?): String
     return if (label.isNullOrBlank()) "" else " · from $label"
 }
 
+
+
+/**
+ * The speaker button and its menu (issue #966): "This phone", then the speakers
+ * Music Assistant offers this person. Mirrors `web/src/components/SpeakerPicker.jsx`.
+ * The list is asked for when the menu opens, so nothing contacts Music
+ * Assistant until someone looks.
+ */
+@Composable
+private fun SpeakerPickerButton(
+    mode: SpeakerMode?,
+    enabled: Boolean,
+    picker: SpeakerPickerState,
+    onOpen: () -> Unit,
+    onChoose: (SpeakerPlayerDto) -> Unit,
+    onThisPhone: () -> Unit,
+) {
+    val colors = Tandem.colors
+    var open by remember { mutableStateOf(false) }
+    Box {
+        IconButton(
+            onClick = {
+                open = true
+                onOpen()
+            },
+            enabled = enabled,
+        ) {
+            Icon(
+                Icons.Default.Speaker,
+                contentDescription = mode?.let { speakerStatusLine(it) } ?: "Play on Music Assistant speakers",
+                tint = when {
+                    mode != null -> colors.accent
+                    enabled -> colors.textPrimary
+                    else -> colors.textMuted
+                },
+            )
+        }
+        DropdownMenu(
+            expanded = open,
+            onDismissRequest = { open = false },
+            containerColor = colors.bgSecondary,
+        ) {
+            DropdownMenuItem(
+                text = { Text("This phone", color = colors.textPrimary) },
+                leadingIcon = { Icon(Icons.Default.Smartphone, null, tint = colors.textSecondary) },
+                trailingIcon = if (mode == null) {
+                    { Icon(Icons.Default.Check, null, tint = colors.accent) }
+                } else null,
+                onClick = {
+                    open = false
+                    if (mode != null) onThisPhone()
+                },
+            )
+            when (picker) {
+                SpeakerPickerState.Loading -> SpeakerPickerNote("Looking for Music Assistant speakers…")
+                is SpeakerPickerState.Note -> SpeakerPickerNote(picker.message)
+                is SpeakerPickerState.Ready -> picker.players.forEach { player ->
+                    val current = mode?.playerId == player.id
+                    DropdownMenuItem(
+                        text = {
+                            Column {
+                                Text(player.name, color = if (player.available) colors.textPrimary else colors.textMuted)
+                                Text(speakerStateLabel(player), color = colors.textSecondary, fontSize = 12.sp)
+                            }
+                        },
+                        leadingIcon = { Icon(Icons.Default.Speaker, null, tint = colors.textSecondary) },
+                        trailingIcon = if (current) {
+                            { Icon(Icons.Default.Check, null, tint = colors.accent) }
+                        } else null,
+                        enabled = player.available,
+                        onClick = {
+                            open = false
+                            if (!current) onChoose(player)
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpeakerPickerNote(message: String) {
+    Text(
+        message,
+        color = Tandem.colors.textSecondary,
+        fontSize = 13.sp,
+        modifier = Modifier
+            .widthIn(max = 280.dp)
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+    )
+}
+
+/**
+ * Where the book is while a speaker has it: "Playing on Kitchen", the way back
+ * to this phone, and the speaker's volume. The transport below drives the
+ * speaker meanwhile.
+ */
+@Composable
+private fun SpeakerModeCard(
+    mode: SpeakerMode,
+    enabled: Boolean,
+    onThisPhone: () -> Unit,
+    onVolume: (Int) -> Unit,
+) {
+    val colors = Tandem.colors
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(Tandem.shapes.input)
+            .background(colors.bgCard)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Icon(Icons.Default.Speaker, null, tint = colors.accent, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.size(8.dp))
+            Text(
+                speakerStatusLine(mode),
+                color = colors.textPrimary,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.weight(1f),
+            )
+            TextButton(onClick = onThisPhone, enabled = !mode.leaving) {
+                Text("This phone", color = colors.accent, fontSize = 13.sp)
+            }
+        }
+        mode.volume?.let { volume ->
+            // Held while dragging, sent once on release: one command per gesture.
+            var dragging by remember(mode.playerId) { mutableStateOf<Float?>(null) }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.AutoMirrored.Filled.VolumeUp, "Speaker volume", tint = colors.textSecondary, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.size(8.dp))
+                Slider(
+                    value = dragging ?: volume.toFloat(),
+                    onValueChange = { dragging = it },
+                    onValueChangeFinished = {
+                        dragging?.let { onVolume(it.roundToInt()) }
+                        dragging = null
+                    },
+                    valueRange = 0f..100f,
+                    enabled = enabled,
+                    modifier = Modifier.weight(1f),
+                    colors = SliderDefaults.colors(
+                        thumbColor = colors.accent,
+                        activeTrackColor = colors.accent,
+                        inactiveTrackColor = colors.border,
+                    ),
+                )
+            }
+        }
+    }
+}

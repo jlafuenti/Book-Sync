@@ -15,11 +15,13 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.Image
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Speaker
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -27,6 +29,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -47,8 +50,18 @@ import androidx.media3.session.MediaController
 import androidx.media3.session.SessionToken
 import com.booksync.player.AudioPlayerService
 import com.booksync.player.MediaId
+import com.booksync.player.speaker.SpeakerSession
+import com.booksync.player.speaker.miniPlayerSpeakerLine
 import com.booksync.ui.theme.Tandem
+import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.delay
+
+/** Hilt entry point for the Music Assistant speaker session (issue #966). */
+@dagger.hilt.EntryPoint
+@dagger.hilt.InstallIn(dagger.hilt.components.SingletonComponent::class)
+interface SpeakerSessionEntryPoint {
+    fun speakerSession(): SpeakerSession
+}
 
 /**
  * Compact audio status bar above the bottom nav.
@@ -77,6 +90,16 @@ fun MiniPlayerBar(
     var positionMs by remember { mutableStateOf(0L) }
     var durationMs by remember { mutableStateOf(0L) }
     var coverBitmap by remember { mutableStateOf<android.graphics.Bitmap?>(null) }
+
+    // While a Music Assistant speaker has the book (issue #966) the phone
+    // refuses play for it, so the bar says where it is playing instead.
+    val speakerSession = remember {
+        EntryPointAccessors.fromApplication(
+            context.applicationContext,
+            SpeakerSessionEntryPoint::class.java,
+        ).speakerSession()
+    }
+    val speakerMode by speakerSession.mode.collectAsState()
 
     // Establish the MediaController and register listeners for the lifetime of the composable
     DisposableEffect(context) {
@@ -204,17 +227,43 @@ fun MiniPlayerBar(
                 }
             }
             Spacer(Modifier.width(8.dp))
-            // Play / Pause
-            IconButton(onClick = {
-                controller?.let { c ->
-                    if (c.isPlaying) c.pause() else c.play()
+            val speakerLine = miniPlayerSpeakerLine(effectiveMediaId, speakerMode)
+            if (speakerLine != null) {
+                // On a speaker: no play button (it would be refused). Tapping
+                // the bar opens the full player, whose controls drive the speaker.
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Speaker,
+                        contentDescription = null,
+                        tint = colors.accent,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = speakerLine,
+                        color = colors.textSecondary,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 140.dp),
+                    )
                 }
-            }) {
-                Icon(
-                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                    contentDescription = if (isPlaying) "Pause" else "Play",
-                    tint = colors.textPrimary,
-                )
+            } else {
+                // Play / Pause
+                IconButton(onClick = {
+                    controller?.let { c ->
+                        if (c.isPlaying) c.pause() else c.play()
+                    }
+                }) {
+                    Icon(
+                        imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                        contentDescription = if (isPlaying) "Pause" else "Play",
+                        tint = colors.textPrimary,
+                    )
+                }
             }
         }
         LinearProgressIndicator(

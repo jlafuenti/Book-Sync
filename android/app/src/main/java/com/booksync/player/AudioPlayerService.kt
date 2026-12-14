@@ -204,6 +204,11 @@ class AudioPlayerService : MediaLibraryService() {
     @Inject lateinit var castPortManager: CastPortManager
     @Inject lateinit var castSessionMonitor: CastSessionMonitor
     @Inject lateinit var diagnosticLogger: com.booksync.diagnostics.DiagnosticLogger
+    // "Play on Music Assistant speakers" (issue #966). While a speaker has a
+    // book, its provider is the only writer of that book's position, so every
+    // write here asks this first (saveCurrentPositionForAuto); and the way back
+    // from the speaker lands on this service's player (watchSpeakerExits).
+    @Inject lateinit var speakerSession: com.booksync.player.speaker.SpeakerSession
 
     /**
      * The app's own client — the one carrying `AuthInterceptor` and
@@ -417,13 +422,13 @@ class AudioPlayerService : MediaLibraryService() {
             resetCastWatchdog()
             attachRemoteMediaClientCallback()
             startCastServer()
-            castPlayer?.let { requestPlayerSwitch(it, savePosition = true) }
+            castPlayer?.let { switchToCast(it, savePosition = true) }
         }
         override fun onSessionResumed(session: CastSession, wasSuspended: Boolean) {
             resetCastWatchdog()
             attachRemoteMediaClientCallback()
             startCastServer()
-            castPlayer?.let { requestPlayerSwitch(it, savePosition = false) }
+            castPlayer?.let { switchToCast(it, savePosition = false) }
         }
         override fun onSessionEnded(session: CastSession, error: Int) {
             resetCastWatchdog()
@@ -623,6 +628,7 @@ class AudioPlayerService : MediaLibraryService() {
 
         watchForSignOut()
         watchBrowseNodeChanges()
+        watchSpeakerExits()
 
         // Hook up CastPlayer if Cast SDK was successfully initialized (in BookSyncApp).
         // CastContext.getSharedInstance() is safe here — it only returns the existing singleton
@@ -644,7 +650,7 @@ class AudioPlayerService : MediaLibraryService() {
             )
             // If a cast session is already active when the service starts, switch immediately
             if (castContext.sessionManager.currentCastSession?.isConnected == true) {
-                requestPlayerSwitch(cast, savePosition = false)
+                switchToCast(cast, savePosition = false)
             }
         } catch (e: Exception) {
             Log.d(TAG, "Cast not available: ${e.message}")
@@ -680,6 +686,40 @@ class AudioPlayerService : MediaLibraryService() {
                 player.clearMediaItems()
             }
         }
+    }
+
+    /**
+     * The way back from a Music Assistant speaker (issue #966).
+     *
+     * [com.booksync.player.speaker.SpeakerSession] decides where the phone
+     * picks up (the server's record once the provider's stop-write has landed,
+     * otherwise the last polled speaker position); this applies it to the
+     * player, whether or not the player screen is open. Collected for the
+     * service's life; an exit while the service is not running needs nothing,
+     * since there is then no player holding the book.
+     */
+    private fun watchSpeakerExits() {
+        serviceScope.launch {
+            speakerSession.exits.collect { exit -> applySpeakerExit(exit) }
+        }
+    }
+
+    /**
+     * Move the phone's player to where the speaker got to, and play if the
+     * speaker was playing. The seek is not a user seek, so it is not flushed:
+     * the position came from the server (or the speaker) and writing it back as
+     * this phone's would be a write nobody asked for. A heartbeat follows once
+     * the phone plays, as for any resume.
+     */
+    private fun applySpeakerExit(exit: com.booksync.player.speaker.SpeakerExit) {
+        val player = mediaLibrarySession?.player ?: return
+        // Google Cast has the session: that player is not the one the speaker
+        // took the book from.
+        if (player is CastPlayer) return
+        if (player.currentMediaItem?.mediaId != exit.mediaId) return
+        suppressNextSeekFlush = true
+        player.seekTo(exit.positionMs)
+        if (exit.resume) player.play()
     }
 
     /**
@@ -1015,6 +1055,41 @@ class AudioPlayerService : MediaLibraryService() {
         }
 
     /**
+     * Google Cast takes over (issue #966). Choosing Cast is an explicit choice
+     * to move playback, so when a Music Assistant speaker has the book it comes
+     * back first, the normal "This phone" way — stop the speaker, wait for the
+     * provider's stop-write, re-read the server ([com.booksync.player.speaker.SpeakerSession.leaveForCast])
+     * — and Cast then loads it from where the speaker got to, playing if the
+     * speaker was. Switching straight away would leave the speaker playing too,
+     * and the write gate closed for as long as it did, dropping every Cast
+     * write. Without a speaker this is [requestPlayerSwitch] unchanged.
+     *
+     * The phone does not play in between: the announced exit carries
+     * `resume = false`, and the seek here is the same one [watchSpeakerExits]
+     * makes, applied directly so the switch's snapshot cannot miss it. If Cast
+     * then refuses the book (not downloaded), the phone holds it, paused.
+     */
+    private fun switchToCast(cast: Player, savePosition: Boolean) {
+        val mediaId = mediaLibrarySession?.player?.currentMediaItem?.mediaId
+        if (speakerSession.modeFor(mediaId) == null) {
+            requestPlayerSwitch(cast, savePosition)
+            return
+        }
+        serviceScope.launch(Dispatchers.Main.immediate) {
+            val exit = speakerSession.leaveForCast(mediaId).await()
+            if (exit != null) applySpeakerExit(exit.copy(resume = false))
+            // The Cast session may have ended during the grace wait; then the
+            // phone keeps the book, paused, and there is nothing to switch to.
+            val stillCasting = try {
+                CastContext.getSharedInstance()?.sessionManager?.currentCastSession?.isConnected == true
+            } catch (e: Exception) {
+                false
+            }
+            if (stillCasting) requestPlayerSwitch(cast, savePosition, playOverride = exit?.resume)
+        }
+    }
+
+    /**
      * Asks for the active player to become [newPlayer] — ExoPlayer (local) or
      * CastPlayer (Chromecast).
      *
@@ -1034,8 +1109,12 @@ class AudioPlayerService : MediaLibraryService() {
      * lookup, so a later request can never overtake an earlier one and each
      * snapshot sees the player the previous switch left behind. `serviceScope`
      * is cancelled in `onDestroy`, which drops any switch still waiting.
+     *
+     * [playOverride], when set, replaces the outgoing player's "was playing":
+     * coming back from a Music Assistant speaker for Cast ([switchToCast]) the
+     * phone's player sat paused, and it is the speaker's state that carries on.
      */
-    private fun requestPlayerSwitch(newPlayer: Player, savePosition: Boolean) {
+    private fun requestPlayerSwitch(newPlayer: Player, savePosition: Boolean, playOverride: Boolean? = null) {
         serviceScope.launch(Dispatchers.Main.immediate) {
             playerSwitchMutex.withLock {
                 val session = mediaLibrarySession ?: return@withLock
@@ -1049,7 +1128,7 @@ class AudioPlayerService : MediaLibraryService() {
                         lastKnownCastPositionMs = lastKnownCastPositionMs,
                         playWhenReady = currentPlayer.playWhenReady,
                         playbackState = currentPlayer.playbackState,
-                    ),
+                    ).let { d -> if (playOverride == null) d else d.copy(shouldPlay = playOverride) },
                 )
                 // Going to Cast, the book is whatever is playing (or was, before
                 // an earlier cast). Coming back, CastPlayer's own item carries the
@@ -1327,6 +1406,15 @@ class AudioPlayerService : MediaLibraryService() {
     ) {
         val player = mediaLibrarySession?.player ?: return
         val mediaId = player.currentMediaItem?.mediaId ?: return
+        // A Music Assistant speaker has this book (issue #966): its provider is
+        // the only writer, and this player sits paused at the hand-off position,
+        // so anything written from here would drag the record back. Every write
+        // in this service comes through here — heartbeat, 30-min tick, pause and
+        // stop, seek flush, natural end, Cast switch, disconnect, onDestroy — so
+        // this one return covers them all (pinned by SpeakerWriterGateWiringTest).
+        // The hand-off's own write is the player screen's, made before the
+        // speaker is asked to play; see PlayerViewModel.flushForSpeakerHandOff.
+        if (speakerSession.suppressesWritesFor(mediaId)) return
         val posMs = player.currentPosition.toInt()
         if (posMs <= 0 && !allowZeroPosition) return
         // ExoPlayer reports C.TIME_UNSET (a large negative) until the media is
@@ -1606,6 +1694,21 @@ class AudioPlayerService : MediaLibraryService() {
             controller: MediaSession.ControllerInfo,
             playerCommand: Int,
         ): Int {
+            // A Music Assistant speaker has this book (issue #966). Playing it
+            // here too, from the notification, a headset or Android Auto, would
+            // be two copies of one book, and this one could not save its
+            // position. Pausing is still allowed (the hand-off pauses through
+            // here). Coming back to the phone goes through the player screen's
+            // "This phone", which resumes the player directly.
+            if (playerCommand == Player.COMMAND_PLAY_PAUSE && !session.player.isPlaying &&
+                speakerSession.suppressesWritesFor(session.player.currentMediaItem?.mediaId)
+            ) {
+                diagnosticLogger.i(
+                    LogChannel.AUTO, TAG,
+                    "play from pkg=${controller.packageName} refused — a speaker has this book",
+                )
+                return SessionResult.RESULT_ERROR_NOT_SUPPORTED
+            }
             if (playerCommand == Player.COMMAND_PLAY_PAUSE && session.player.isPlaying) {
                 diagnosticLogger.i(
                     LogChannel.AUTO, TAG,

@@ -99,6 +99,7 @@ class PlayerViewModelPlaybackErrorTest {
             coverArtHelper = mockk(relaxed = true),
             networkMonitor = mockk(relaxed = true),
             castSessionMonitor = castMonitor,
+            speakerSession = idleSpeakerSession(),
             savedStateHandle = SavedStateHandle(mapOf("pairId" to 42)),
         )
     }
@@ -113,6 +114,7 @@ class PlayerViewModelPlaybackErrorTest {
             coverArtHelper = mockk(relaxed = true),
             networkMonitor = mockk(relaxed = true),
             castSessionMonitor = castMonitor,
+            speakerSession = idleSpeakerSession(),
             savedStateHandle = SavedStateHandle(mapOf("audiobookId" to 17)),
         )
     }

@@ -85,6 +85,7 @@ class PlayerViewModelHeartbeatTest {
         coverArtHelper = mockk(relaxed = true),
         networkMonitor = mockk(relaxed = true),
         castSessionMonitor = relaxedCastMonitor(),
+        speakerSession = idleSpeakerSession(),
         savedStateHandle = SavedStateHandle(mapOf("pairId" to 42)),
     )
 
@@ -95,6 +96,7 @@ class PlayerViewModelHeartbeatTest {
         coverArtHelper = mockk(relaxed = true),
         networkMonitor = mockk(relaxed = true),
         castSessionMonitor = relaxedCastMonitor(),
+        speakerSession = idleSpeakerSession(),
         savedStateHandle = SavedStateHandle(mapOf("audiobookId" to 17)),
     )
 

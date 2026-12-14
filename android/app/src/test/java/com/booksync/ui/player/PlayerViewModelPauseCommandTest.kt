@@ -62,6 +62,7 @@ class PlayerViewModelPauseCommandTest {
         coverArtHelper = mockk(relaxed = true),
         networkMonitor = mockk(relaxed = true),
         castSessionMonitor = relaxedCastMonitor(),
+        speakerSession = idleSpeakerSession(),
         savedStateHandle = SavedStateHandle(mapOf("pairId" to 42)),
     )
 
