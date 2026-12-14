@@ -21,6 +21,11 @@ updates:
     groups:
       server-minor-and-patch:
         update-types: ["minor", "patch"]
+    ignore:
+      # audible (requirements.txt) caps httpx below 0.29, so a 0.29 bump breaks
+      # the install for the whole group (#983). Drop this when audible allows it.
+      - dependency-name: "httpx"
+        versions: [">=0.29.0"]
 
   # The transcription worker's own requirements. Not in the same group as the
   # server: it runs on different hardware and is upgraded independently.
@@ -59,6 +64,13 @@ updates:
       # so the bot keeps proposing the test artifact alone inside the group.
       # Move both together by hand when core moves.
       - dependency-name: "org.jetbrains.kotlinx:kotlinx-coroutines-test"
+      # Kotlin 2.5 writes class metadata 2.5.0, which Hilt 2.61's bundled
+      # kotlin-metadata-jvm cannot read (hiltJavaCompileDebug fails, #984).
+      # Drop this once a Hilt release supports Kotlin 2.5.
+      - dependency-name: "org.jetbrains.kotlin.plugin.compose"
+        versions: [">=2.5.0"]
+      - dependency-name: "org.jetbrains.kotlin.plugin.serialization"
+        versions: [">=2.5.0"]
 
   # Keeps the SHA pins in .github/workflows/ current. Without this, pinning to a
   # commit means the actions silently stop receiving upstream fixes — the pins

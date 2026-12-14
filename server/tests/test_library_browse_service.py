@@ -456,3 +456,82 @@ async def test_the_ebook_list_orders_by_the_primary_series(db, library_client):
     # Author X for all, so: primary series name (Axis Chronological, Axis Saga,
     # then the series-less book last), then index, then title.
     assert [i["title"] for i in body["items"]] == ["Solo Ebook", "Pair Book", "Plain Pair"]
+
+
+# --------------------------------- sort inside a filtered series (issue #975)
+
+
+async def _umbrella_library(db):
+    """An umbrella series whose books mostly carry a sub-series as primary.
+
+    ebook "Sub A One"    Sub A #1 (primary)  + Umbrella #1
+    ebook "Sub B One"    Sub B #1 (primary)  + Umbrella #4
+    ebook "Sub A Two"    Sub A #2 (primary)  + Umbrella #2
+    ebook "Prequel"      Umbrella #0.5 only
+    pair  "Sub B Two"    ebook Sub B #2 + Umbrella #10, audiobook umbrella only (#10)
+    audio "Sub A Three"  Sub A #3 (primary)  + Umbrella #3
+
+    Sorted on the primary series this comes out Sub A 1, 2, 3, Sub B 1, 2,
+    then Umbrella 0.5 — the clumps of the bug report.
+    """
+    def ebook(title, entries):
+        tag = title.lower().replace(" ", "-")
+        return EBook(title=title, author="X", series_list=series_rows(EBook, entries),
+                     filename=f"{tag}.epub", file_path=f"/x/{tag}.epub")
+
+    books = [
+        ebook("Sub A One", [{"name": "Sub A", "index": 1}, {"name": "Umbrella", "index": 1}]),
+        ebook("Sub B One", [{"name": "Sub B", "index": 1}, {"name": "Umbrella", "index": 4}]),
+        ebook("Sub A Two", [{"name": "Sub A", "index": 2}, {"name": "Umbrella", "index": 2}]),
+        ebook("Prequel", [{"name": "Umbrella", "index": 0.5}]),
+    ]
+    pe = ebook("Sub B Two", [{"name": "Sub B", "index": 2}, {"name": "Umbrella", "index": 10}])
+    pa = AudioBook(title="Sub B Two (audio)", author="X", filename="pa.m4b", file_path="/x/pa.m4b",
+                   series_list=series_rows(AudioBook, [{"name": "Umbrella", "index": 10}]))
+    sa = AudioBook(title="Sub A Three", author="X", filename="sa.m4b", file_path="/x/sa.m4b",
+                   series_list=series_rows(AudioBook, [{"name": "Sub A", "index": 3},
+                                                       {"name": "Umbrella", "index": 3}]))
+    db.add_all([*books, pe, pa, sa])
+    await db.flush()
+    db.add(BookPair(ebook_id=pe.id, audiobook_id=pa.id, status=PairStatus.SYNCED, acknowledged=True))
+    await db.commit()
+
+
+_UMBRELLA_ORDER = ["Prequel", "Sub A One", "Sub A Two", "Sub A Three", "Sub B One", "Sub B Two"]
+
+
+async def test_series_sort_inside_a_series_filter_follows_that_series_numbers(db):
+    await _umbrella_library(db)
+
+    asc = await _call(db, series="Umbrella", sort=LibrarySort.SERIES)
+    desc = await _call(db, series="Umbrella", sort=LibrarySort.SERIES, direction=SortDir.DESC)
+
+    assert _titles(asc) == _UMBRELLA_ORDER
+    assert _titles(desc) == list(reversed(_UMBRELLA_ORDER))
+
+
+async def test_author_sort_inside_a_series_filter_follows_that_series_numbers(db):
+    await _umbrella_library(db)
+
+    page = await _call(db, series="Umbrella", sort=LibrarySort.AUTHOR)
+
+    assert _titles(page) == _UMBRELLA_ORDER
+
+
+async def test_series_sort_inside_a_series_filter_falls_back_to_the_audiobook_half(db):
+    """A pair whose ebook lacks the filtered series sorts on the audiobook's number."""
+    await _multi_series_library(db)
+
+    page = await _call(db, series="Axis Audio", sort=LibrarySort.SERIES)
+
+    # Plain Pair is Axis Audio #1 on its audiobook half only; Solo Audio is #2.
+    assert _titles(page) == ["Plain Pair", "Solo Audio"]
+
+
+async def test_series_sort_without_a_filter_still_uses_the_primary_series(db):
+    await _umbrella_library(db)
+
+    page = await _call(db, sort=LibrarySort.SERIES)
+
+    assert _titles(page) == ["Sub A One", "Sub A Two", "Sub A Three",
+                             "Sub B One", "Sub B Two", "Prequel"]

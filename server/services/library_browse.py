@@ -323,18 +323,51 @@ def _browse_subquery(tab: LibraryTab, kind: Optional[LibraryItemKind]):
     return union_all(*arms).subquery("browse")
 
 
-def _browse_order(u, sort: LibrarySort, direction: SortDir):
+def _index_in_series(u, series: str):
+    """The browse row's number in the named series, as a correlated scalar.
+
+    The ebook half's entry wins, then the audiobook's — a pair's series are the
+    union of both halves, ebook first (issue #905). Names match
+    case-insensitively, as the web's `seriesLabelFor` does when it labels the
+    card, so the sort agrees with the number shown.
+    """
+    key = func.lower(series)
+
+    def idx(entry, fk, owner):
+        return select(entry.index).where(
+            fk == owner, func.lower(entry.name) == key,
+        ).order_by(entry.position).limit(1).scalar_subquery()
+
+    return func.coalesce(
+        idx(EBookSeries, EBookSeries.ebook_id, u.c.ebook_id),
+        idx(AudioBookSeries, AudioBookSeries.audiobook_id, u.c.audiobook_id),
+    )
+
+
+def _browse_order(u, sort: LibrarySort, direction: SortDir, series: Optional[str] = None):
     """ORDER BY for the browse list; every key ends in (kind, item_id) so pages
-    are disjoint and stable, like every other list here."""
+    are disjoint and stable, like every other list here.
+
+    With a series filter every row is in that series, so the series keys are
+    the row's number *in it* rather than its primary series' name and number
+    (issue #975) — otherwise an umbrella series whose books carry sub-series
+    as primary comes out clumped by sub-series. Android's `comparatorFor`
+    applies the same rule (issue #908).
+    """
     desc = direction == SortDir.DESC
 
     def key(col):
         return col.desc().nulls_last() if desc else col.asc().nulls_last()
 
+    if series:
+        series_keys = [key(_index_in_series(u, series))]
+    else:
+        series_keys = [key(u.c.series), key(u.c.series_index)]
+
     if sort == LibrarySort.AUTHOR:
-        keys = [key(u.c.author), key(u.c.series), key(u.c.series_index), key(u.c.title)]
+        keys = [key(u.c.author), *series_keys, key(u.c.title)]
     elif sort == LibrarySort.SERIES:
-        keys = [key(u.c.series), key(u.c.series_index), key(u.c.title)]
+        keys = [*series_keys, key(u.c.title)]
     elif sort == LibrarySort.DATE:
         keys = [key(u.c.uploaded_at), key(u.c.title)]
     elif sort == LibrarySort.SIZE:
@@ -451,7 +484,7 @@ async def list_items_impl(
 
     total = (await db.execute(select(func.count()).select_from(base.subquery()))).scalar_one()
     rows = (await db.execute(
-        base.order_by(*_browse_order(u, sort, direction)).offset((page - 1) * limit).limit(limit)
+        base.order_by(*_browse_order(u, sort, direction, series)).offset((page - 1) * limit).limit(limit)
     )).all()
     items = await _hydrate_items(db, rows)
     return Page(items=items, total=total, page=page, limit=limit)

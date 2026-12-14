@@ -31,6 +31,7 @@ services:
     image: ghcr.io/jlafuenti/tandem-server:main
     labels:
       - "com.centurylinklabs.watchtower.enable=true"
+      - "com.centurylinklabs.watchtower.scope=tandem-demo"
     user: "${PUID:-1000}:${PGID:-1000}"
     cap_drop:
       - ALL
@@ -103,6 +104,7 @@ services:
     image: postgres:16-alpine
     labels:
       - "com.centurylinklabs.watchtower.enable=true"
+      - "com.centurylinklabs.watchtower.scope=tandem-demo"
     environment:
       - POSTGRES_USER=booksync
       - POSTGRES_DB=booksync
@@ -125,6 +127,7 @@ services:
     image: ghcr.io/jlafuenti/tandem-web:main
     labels:
       - "com.centurylinklabs.watchtower.enable=true"
+      - "com.centurylinklabs.watchtower.scope=tandem-demo"
     user: "${PUID:-1000}:${PGID:-1000}"
     cap_drop:
       - ALL
@@ -157,6 +160,7 @@ services:
     image: cloudflare/cloudflared:latest
     labels:
       - "com.centurylinklabs.watchtower.enable=true"
+      - "com.centurylinklabs.watchtower.scope=tandem-demo"
     # The image defaults to uid 65532, which cannot read the token: Compose
     # mounts secret files with their host owner and mode (600), not 0444. Run
     # as the same uid that owns the secret files, like server and web.
@@ -181,6 +185,7 @@ services:
     # Watchtower updates itself as well.
     labels:
       - "com.centurylinklabs.watchtower.enable=true"
+      - "com.centurylinklabs.watchtower.scope=tandem-demo"
     # --label-enable is the load-bearing flag, not a preference.
     #
     # Watchtower's default is to update EVERY running container on the Docker
@@ -189,6 +194,16 @@ services:
     # things that have nothing to do with this stack. With --label-enable it
     # touches only the services above, which opt in by label. Pinned by
     # test_watchtower_only_touches_containers_that_opt_in.
+    #
+    # The scope label is the second guard, and just as load-bearing. Every time
+    # Watchtower starts, this one included after it updates itself, it stops and
+    # deletes every other Watchtower in its scope, image and all. Instances
+    # without a scope all share one, so an unscoped demo Watchtower deletes the
+    # host's own Watchtower. --label-enable does not prevent that. Other
+    # instances read the scope from this container's label, so the label is
+    # what keeps them apart, and each service above carries the same scope so
+    # this instance still updates them. Pinned by
+    # test_watchtower_has_its_own_scope_so_it_removes_no_other_watchtower.
     #
     # --cleanup drops superseded images so hourly pulls do not fill the disk.
     command: --label-enable --cleanup --interval 3600
