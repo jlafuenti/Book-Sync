@@ -19,7 +19,10 @@ from services import abs_metadata, chapter_repair, mp4_open, tag_writer
 from services.metadata_extract import _extract_and_save_cover, _read_embedded_metadata
 from tests.factories import (
     BAD_CHPL_PAYLOAD,
+    TRUNCATED_CHPL_PAYLOAD,
     write_m4a_with_bad_chapter_title,
+    write_m4a_with_truncated_chpl,
+    write_minimal_m4a,
     write_minimal_mp3,
 )
 
@@ -56,7 +59,7 @@ def test_the_fixture_reproduces_the_production_error(bad_m4b):
     with pytest.raises(mutagen.mp4.MP4MetadataError) as excinfo:
         mutagen.mp4.MP4(bad_m4b)
 
-    assert chapter_repair.CHAPTER_TITLE_ERROR_RE.search(str(excinfo.value))
+    assert "chapter 0 title:" in str(excinfo.value)
 
 
 def test_open_audio_reads_the_file_without_its_chapters(bad_m4b):
@@ -151,3 +154,62 @@ def test_the_abs_write_back_writes_without_repairing_the_file(bad_m4b, monkeypat
     assert after.count(b"chpl") == 1
     assert after.count(BAD_CHPL_PAYLOAD) == 1
     assert mp4_open.open_audio(bad_m4b)["\xa9nam"] == ["T"]
+
+
+# --- issue #977: a truncated chpl atom fails with a struct error, not a
+# title-decode error, and must be parsed around just the same.
+
+@pytest.fixture
+def truncated_m4b(tmp_path):
+    return write_m4a_with_truncated_chpl(tmp_path / "book.m4b")
+
+
+def test_the_truncated_fixture_reproduces_the_production_error(truncated_m4b):
+    with pytest.raises(mutagen.mp4.MP4MetadataError) as excinfo:
+        mutagen.mp4.MP4(truncated_m4b)
+
+    assert "unpack requires a buffer of 8 bytes" in str(excinfo.value)
+
+
+def test_open_audio_reads_a_truncated_chapter_atom_file_without_its_chapters(truncated_m4b):
+    audio = mp4_open.open_audio(truncated_m4b)
+
+    assert type(audio).__name__ == "MP4"
+    assert not audio.chapters
+    assert audio.tags is not None
+
+
+def test_the_writer_tags_a_truncated_chapter_atom_file(truncated_m4b):
+    tag_writer.write_audiobook_metadata(truncated_m4b, _book(title="Bartleby"))
+
+    assert open(truncated_m4b, "rb").read().count(TRUNCATED_CHPL_PAYLOAD) == 1
+    assert mp4_open.open_audio(truncated_m4b)["\xa9nam"] == ["Bartleby"]
+
+
+def test_the_scan_reads_tags_from_a_truncated_chapter_atom_file(truncated_m4b):
+    _seed(truncated_m4b, **{"\xa9nam": ["Bartleby"], "\xa9ART": ["Herman Melville"]})
+
+    meta = _read_embedded_metadata(truncated_m4b, "audiobook")
+
+    assert meta["title"] == "Bartleby"
+    assert meta["author"] == "Herman Melville"
+
+
+def test_troubleshoot_lists_a_truncated_chapter_atom_as_repairable(truncated_m4b):
+    ok, detail = chapter_repair.check_chapter_encoding(truncated_m4b)
+
+    assert ok is False
+    assert "unpack requires a buffer of 8 bytes" in detail
+
+
+def test_troubleshoot_passes_a_file_with_a_valid_chapter_atom(tmp_path):
+    path = write_minimal_m4a(tmp_path / "book.m4b")
+
+    assert chapter_repair.check_chapter_encoding(path) == (True, None)
+
+
+def test_troubleshoot_ignores_a_file_that_is_not_an_mp4_at_all(tmp_path):
+    path = tmp_path / "garbage.m4b"
+    path.write_bytes(bytes(range(256)) * 4)
+
+    assert chapter_repair.check_chapter_encoding(str(path)) == (True, None)

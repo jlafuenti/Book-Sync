@@ -30,7 +30,6 @@ routers.chapters.update_audiobook_chapters.
 import json
 import logging
 import os
-import re
 import shutil
 import subprocess
 import tempfile
@@ -41,12 +40,9 @@ from config import settings
 from services.audio_integrity import stderr_indicates_corruption
 from services.cache import TTLMemo
 from services.file_mode import copy_mode_and_owner
+from services.mp4_open import open_ignoring_chapters
 
 logger = logging.getLogger(__name__)
-
-# Shared with services.abs_metadata, which imports this to detect the same
-# failure mode while writing tags.
-CHAPTER_TITLE_ERROR_RE = re.compile(r"chapter \d+ title:")
 
 # Suffix for the pre-remux backup (issue #243). Deliberately not a media
 # extension, so a stray one left by a crashed run is never picked up as a
@@ -119,7 +115,10 @@ def check_chapter_encoding(filepath: str) -> Tuple[bool, Optional[str]]:
     try:
         mutagen.mp4.MP4(filepath)
     except Exception as e:
-        if CHAPTER_TITLE_ERROR_RE.search(str(e)):
+        # Any chapter-atom fault counts, not just an undecodable title: a
+        # truncated atom raises a struct error instead (issue #977). The test
+        # is whether the file opens once the chapter atom is ignored.
+        if open_ignoring_chapters(filepath) is not None:
             return False, str(e)
         return True, None
     return True, None

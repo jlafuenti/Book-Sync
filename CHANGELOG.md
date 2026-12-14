@@ -116,6 +116,9 @@ operator must do by hand rather than read about afterwards.
 
 ### Fixed
 
+- An M4B whose legacy `chpl` chapter atom is truncated no longer breaks the scan or tag write-back:
+  the file is opened with that atom ignored, as files with an undecodable chapter title already were,
+  and Troubleshoot Library now lists it under bad chapter encoding so Repair can fix it (#977).
 - Sorting the web Library by Series while it is filtered to one series now orders the books by
   their number in that series. Books whose first series is a sub-series came out clumped by
   sub-series instead (#975).

@@ -1,9 +1,13 @@
-"""Open an MP4-family audio file for its tags even when mutagen cannot decode
-its legacy Nero `chpl` chapter titles (issue #935).
+"""Open an MP4-family audio file for its tags even when mutagen cannot parse
+its legacy Nero `chpl` chapter atom.
 
-mutagen parses the chapter atom while it opens the file, and a title that is
-not valid UTF-8 makes `MP4Chapters._parse_chpl` raise ``chapter N title: ...``,
-which aborts the whole open: no tags to read, no tags to write. The tag
+mutagen parses the chapter atom while it opens the file, and any failure there
+aborts the whole open: no tags to read, no tags to write. Two failures have
+been seen: a title that is not valid UTF-8 (``chapter N title: ...``, issue
+#935) and an atom truncated partway through an entry (``unpack requires a
+buffer of 8 bytes``, issue #977). Rather than match error messages, a failed
+open is retried with the chapter loader made tolerant; if that succeeds, the
+chapter atom was the only fault. The tag
 readers and writers do not need the chapter list, and `MP4Tags.save` rewrites
 only `ilst` and the parent atom sizes, so the `chpl` bytes stay where they
 are. This module therefore parses *around* the bad atom.
@@ -18,8 +22,6 @@ import logging
 
 import mutagen
 import mutagen.mp4
-
-from services.chapter_repair import CHAPTER_TITLE_ERROR_RE
 
 logger = logging.getLogger(__name__)
 
@@ -40,14 +42,25 @@ class MP4(mutagen.mp4.MP4):
     MP4Chapters = _TolerantChapters
 
 
+def open_ignoring_chapters(filepath):
+    """The file opened with its `chpl` chapter atom ignored, or ``None`` when
+    it still cannot be opened (so the fault lies somewhere other than the
+    chapter atom, or the file is not an MP4 at all)."""
+    try:
+        return MP4(filepath)
+    except Exception:
+        return None
+
+
 def open_audio(filepath):
     """`mutagen.File`, but an MP4-family file whose only fault is a chapter
-    title mutagen cannot decode is reopened with its chapters ignored. Any
-    other error propagates as before."""
+    atom mutagen cannot parse is reopened with its chapters ignored. Any other
+    error propagates as before."""
     try:
         return mutagen.File(filepath)
     except mutagen.mp4.MP4MetadataError as e:
-        if CHAPTER_TITLE_ERROR_RE.search(str(e)):
-            logger.warning("[mp4] %s: %s; reopening without chapters", filepath, e)
-            return MP4(filepath)
-        raise
+        audio = open_ignoring_chapters(filepath)
+        if audio is None:
+            raise
+        logger.warning("[mp4] %s: %s; reopening without chapters", filepath, e)
+        return audio

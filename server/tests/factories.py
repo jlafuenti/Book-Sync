@@ -172,6 +172,23 @@ def write_m4a_with_bad_chapter_title(path):
     return write_minimal_m4a(path, udta_extra=chpl)
 
 
+TRUNCATED_CHPL_PAYLOAD = (
+    b"\x01\x00\x00\x00"  # version/flags
+    + b"\x00\x00\x00\x00"  # reserved
+    + b"\x02"  # chapter count: two, but the atom ends inside the second
+    + struct.pack(">Q", 0) + b"\x01" + b"A"  # chapter 0, complete
+    + b"\x00\x00\x00"  # chapter 1: only 3 of its 8 start-time bytes
+)
+
+
+def write_m4a_with_truncated_chpl(path):
+    """`write_minimal_m4a` plus a legacy Nero `chpl` atom that ends partway
+    through a chapter entry, so strict `mutagen.mp4.MP4(path)` raises
+    ``MP4MetadataError: unpack requires a buffer of 8 bytes`` (issue #977)."""
+    chpl = struct.pack(">I4s", 8 + len(TRUNCATED_CHPL_PAYLOAD), b"chpl") + TRUNCATED_CHPL_PAYLOAD
+    return write_minimal_m4a(path, udta_extra=chpl)
+
+
 async def suspend_user_progress_uniqueness(db):
     """Drop the `user_progress` unique indexes for this test's schema.
 
