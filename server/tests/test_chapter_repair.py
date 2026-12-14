@@ -141,6 +141,8 @@ class TestCheckChapterEncoding:
             )
 
         monkeypatch.setattr(mutagen.mp4, "MP4", fake_mp4_ctor)
+        # ...and opens once the chapter atom is ignored: the atom is the fault.
+        monkeypatch.setattr(chapter_repair, "open_ignoring_chapters", lambda path: object())
 
         ok, detail = chapter_repair.check_chapter_encoding(str(fake_file))
 
@@ -166,6 +168,8 @@ class TestCheckChapterEncoding:
             raise mutagen.mp4.MP4StreamInfoError("not an MP4 file")
 
         monkeypatch.setattr(mutagen.mp4, "MP4", fake_mp4_ctor)
+        # Still unopenable with the chapter atom ignored: not this check's fault.
+        monkeypatch.setattr(chapter_repair, "open_ignoring_chapters", lambda path: None)
 
         ok, detail = chapter_repair.check_chapter_encoding(str(fake_file))
 
