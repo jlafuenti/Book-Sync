@@ -118,6 +118,9 @@ operator must do by hand rather than read about afterwards.
 
 ### Fixed
 
+- The server image builds again with the DRM plugins enabled (`INSTALL_DRM_PLUGINS=1`). The DeACSM plugin bundles an
+  old oscrypto that could not read a two-digit OpenSSL version such as Debian's 3.5.10, so `calibre-customize` failed
+  and the build stopped; the build now patches its version check.
 - An M4B whose legacy `chpl` chapter atom is truncated no longer breaks the scan or tag write-back:
   the file is opened with that atom ignored, as files with an undecodable chapter title already were,
   and Troubleshoot Library now lists it under bad chapter encoding so Repair can fix it (#977).
