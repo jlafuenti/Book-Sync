@@ -16,6 +16,7 @@ directory is unavailable (e.g. a tarball checkout).
 import fnmatch
 import os
 import re
+import shutil
 import subprocess
 
 import pytest
@@ -276,6 +277,69 @@ def test_the_dedrm_ineptepub_patch_is_applied_while_the_pin_is_10_0_3():
     assert re.search(r"grep -q ['\"]?self\\?\._encryption", dockerfile), (
         "the DeDRM patch needs its `grep -q` guard so the build fails when the "
         "patch stops applying"
+    )
+
+
+# The two version-detection lines of the oscrypto that DeACSM 0.0.16 bundles
+# (oscrypto/_openssl/_libcrypto_ctypes.py, MIT), exactly as they sit on disk.
+_OSCRYPTO_VERSION_LINES = (
+    "version_match = re.search('\\\\b(\\\\d\\\\.\\\\d\\\\.\\\\d[a-z]*)\\\\b', version_string)\n"
+    "if not version_match:\n"
+    "    version_match = re.search('(?<=LibreSSL )(\\\\d\\\\.\\\\d(\\\\.\\\\d)?)\\\\b', version_string)\n"
+)
+
+
+def _oscrypto_patch_sed_args(dockerfile):
+    dockerfile = re.sub(r"\\\n\s*", " ", dockerfile)  # join continuation lines
+    match = re.search(
+        r"sed -i((?:\s+-e '[^']*')+)\s+\S*_libcrypto_ctypes\.py", dockerfile
+    )
+    assert match, (
+        "server/Dockerfile no longer patches oscrypto's libcrypto version check "
+        "inside DeACSM's oscrypto.zip. Without it the DRM build fails on any "
+        "OpenSSL with a two-digit version part (Debian's 3.5.10)."
+    )
+    return re.findall(r"-e '([^']*)'", match.group(1))
+
+
+@pytest.mark.skipif(shutil.which("sed") is None, reason="needs sed")
+def test_the_deacsm_oscrypto_patch_parses_two_digit_openssl_versions(tmp_path):
+    """The oscrypto bundled in DeACSM 0.0.16 (2022) reads the libcrypto version
+    with `\\d\\.\\d\\.\\d`, so "OpenSSL 3.5.10" does not match, it raises
+    "Error detecting the version of libcrypto", and `calibre-customize` exits 1:
+    the server image stopped building the day Debian shipped OpenSSL 3.5.10.
+
+    This runs the Dockerfile's own sed on the upstream lines and checks the
+    result, so an escaping slip in the Dockerfile fails here, not in a build.
+    """
+    dockerfile_path = os.path.join(_REPO_ROOT, "server", "Dockerfile")
+    with open(dockerfile_path, encoding="utf-8") as fh:
+        dockerfile = fh.read()
+
+    target = tmp_path / "_libcrypto_ctypes.py"
+    target.write_text(_OSCRYPTO_VERSION_LINES, encoding="utf-8")
+    # Through a script file, not argv: on Windows the MSYS sed's argument
+    # parsing collapses the doubled backslashes the expressions depend on.
+    script = tmp_path / "patch.sed"
+    script.write_text("\n".join(_oscrypto_patch_sed_args(dockerfile)) + "\n", encoding="utf-8")
+    subprocess.run(["sed", "-i", "-f", str(script), str(target)], check=True)
+    patched = target.read_text(encoding="utf-8")
+    assert patched != _OSCRYPTO_VERSION_LINES, "the sed changed nothing"
+
+    def detect(version_string):
+        scope = {"re": re, "version_string": version_string}
+        exec(patched, scope)
+        return scope["version_match"].group(1) if scope["version_match"] else None
+
+    assert detect("OpenSSL 3.5.10 30 Sep 2026") == "3.5.10"
+    assert detect("OpenSSL 3.5.9 29 Sep 2026") == "3.5.9"
+    assert detect("OpenSSL 1.1.1w  11 Sep 2023") == "1.1.1w"
+    assert detect("LibreSSL 3.10.2") == "3.10.2"
+
+    # And the build fails loudly if the patch ever stops applying.
+    dockerfile = re.sub(r"\\\n\s*", " ", dockerfile)
+    assert re.search(r"grep -qF? ['\"][^'\"]*d\+[^'\"]*['\"] \S*_libcrypto_ctypes\.py", dockerfile), (
+        "the oscrypto patch needs a grep guard so the build fails when it stops applying"
     )
 
 

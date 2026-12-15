@@ -122,6 +122,14 @@ ARG INSTALL_DRM_PLUGINS=false
 # patch that one line, repack, and then install. The patch is a no-op
 # on the (str + str) path, so it stays correct if upstream ever fixes
 # this and we bump the version pin.
+#
+# The plugin also bundles a 2022 oscrypto (nested oscrypto.zip) that reads the
+# libcrypto version with `\d\.\d\.\d`, so "OpenSSL 3.5.10" fails to parse,
+# oscrypto raises "Error detecting the version of libcrypto", and
+# calibre-customize exits 1 -- the build broke the day Debian shipped 3.5.10.
+# Both version regexes get `\d+`; the grep guard fails the build if the patch
+# stops applying, and test_repo_hygiene runs this exact sed against the upstream
+# lines.
 ARG ACSM_PLUGIN_VERSION=0.0.16
 RUN if [ "$INSTALL_DRM_PLUGINS" = "true" ] || [ "$INSTALL_DRM_PLUGINS" = "1" ]; then \
         curl -L --fail -o /tmp/acsm-plugin.zip \
@@ -131,10 +139,19 @@ RUN if [ "$INSTALL_DRM_PLUGINS" = "true" ] || [ "$INSTALL_DRM_PLUGINS" = "1" ]; 
         unzip -q /tmp/acsm-plugin.zip && \
         sed -i 's|str_to_hash = serial + devkey_bytes\.decode|str_to_hash = (serial.decode("latin-1") if isinstance(serial, bytes) else serial) + devkey_bytes.decode|' libadobe.py && \
         { grep -q 'isinstance(serial, bytes)' libadobe.py || (echo "DeACSM patch did not apply" && exit 1) ; } && \
+        mkdir -p /tmp/oscrypto-unpacked && \
+        unzip -q oscrypto.zip -d /tmp/oscrypto-unpacked && \
+        sed -i \
+          -e 's/\\\\d\\\\.\\\\d\\\\.\\\\d\[a-z\]\*/\\\\d+\\\\.\\\\d+\\\\.\\\\d+[a-z]*/' \
+          -e 's/(\\\\d\\\\.\\\\d(\\\\.\\\\d)?)/(\\\\d+\\\\.\\\\d+(\\\\.\\\\d+)?)/' \
+          /tmp/oscrypto-unpacked/oscrypto/oscrypto/_openssl/_libcrypto_ctypes.py && \
+        { grep -qF '\\d+\\.\\d+\\.\\d+[a-z]*' /tmp/oscrypto-unpacked/oscrypto/oscrypto/_openssl/_libcrypto_ctypes.py || (echo "DeACSM oscrypto patch did not apply" && exit 1) ; } && \
+        rm oscrypto.zip && \
+        (cd /tmp/oscrypto-unpacked && zip -qr /tmp/acsm-unpacked/oscrypto.zip .) && \
         zip -qr /tmp/acsm-plugin-patched.zip . && \
         calibre-customize -a /tmp/acsm-plugin-patched.zip && \
         cd / && \
-        rm -rf /tmp/acsm-plugin.zip /tmp/acsm-plugin-patched.zip /tmp/acsm-unpacked ; \
+        rm -rf /tmp/acsm-plugin.zip /tmp/acsm-plugin-patched.zip /tmp/acsm-unpacked /tmp/oscrypto-unpacked ; \
     else \
         echo "Skipping DeACSM plugin — default image ships no DRM tooling." ; \
     fi
