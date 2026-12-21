@@ -37,7 +37,7 @@ mobi==0.4.1
 beautifulsoup4==4.15.0
 mutagen==1.48.1
 nltk==3.10.4
-rapidfuzz==3.14.7
+rapidfuzz==4.0.0
 pydantic[email]==2.14.4
 pydantic-settings==2.16.4
 # audible 0.13.1 requires httpx<0.29; move this when audible lifts its cap
