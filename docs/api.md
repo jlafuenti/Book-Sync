@@ -136,7 +136,7 @@ So a key cannot reach an admin or editor route whatever its user's role, cannot 
 keys. Methods are matched exactly: `HEAD` is not `GET`. How to write positions from such a client
 is in [position-sync-contract.md](position-sync-contract.md), "Headless clients".
 The Music Assistant provider that uses a key is in
-[integrations/music-assistant](../integrations/music-assistant/README.md).
+[tandem-music-assistant](https://github.com/jlafuenti/tandem-music-assistant).
 
 **Managing keys** — session only, and refused for the `demo` account (`403 demo_account_locked`):
 
