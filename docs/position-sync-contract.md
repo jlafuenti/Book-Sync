@@ -270,7 +270,7 @@ contract, narrowed to audio:
 
 The provider that follows these rules, and how it maps Music Assistant's
 callbacks onto them, is in
-[integrations/music-assistant](../integrations/music-assistant/README.md).
+[tandem-music-assistant](https://github.com/jlafuenti/tandem-music-assistant).
 
 ### Playing on a speaker
 
