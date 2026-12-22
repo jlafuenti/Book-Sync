@@ -8,5 +8,10 @@
 #
 # ---------------------------------------------------------------------------
 
-# No entries. The last one, PYSEC-2026-3740 (nltk), was dropped when nltk 3.10.4
-# shipped the fix (#335).
+# Pillow <= 13.0.0, CVE-2026-137940: ImageMath integer divide/modulo of INT32_MIN
+# by -1 crashes the process. No fixed release exists yet (13.0.0 is the latest).
+# Unreachable here: Tandem never imports PIL. Pillow is only installed because
+# audible and audible-cli depend on it, and neither uses ImageMath (audible opens
+# login captchas with Image; audible-cli imports Image alone).
+# Drop this entry as soon as a fixed Pillow is released.
+GHSA-rr9w-vmjp-9cg9
