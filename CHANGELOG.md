@@ -16,7 +16,14 @@ operator must do by hand rather than read about afterwards.
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-23
+
 ### Added
+
+- The Android app can hand the audiobook you are listening to over to a Music Assistant speaker
+  (#970), from the full player, alongside Google Cast and the phone's own output, and set up the
+  per-person switch and token from its Account screen. It shows only once the server is set up and
+  your account is connected, as on the web.
 
 - Next up removals are remembered per account: `GET`/`POST`/`DELETE /api/next-up/dismissals` (#921).
 - The web Account page can change your password (#962), as the Android app already could. It
@@ -68,6 +75,14 @@ operator must do by hand rather than read about afterwards.
 ### Changed
 
 - Next up honours a per-series removal until the series is read again (#920).
+- Dependency updates from Dependabot: on the server rapidfuzz 4.0 (#1003), cryptography 51
+  (#987), FastAPI 0.168, Starlette 1.10, SQLAlchemy 2.1.10, uvicorn 0.58 and ebooklib 0.21 (#939,
+  #948, #958, #992, #1001), with matching worker floors for FastAPI, uvicorn and python-multipart;
+  in the web build `@vitejs/plugin-react` 6 (#857), no longer held back, plus Vite 8.4, vitest 5.1,
+  jsdom 31 (#947) and `@testing-library/jest-dom` 8 (#957) for the tests; on Android the Cast
+  framework 23 (#903), Android Gradle Plugin 9.5, Gradle 9.9.4, kotlinx-serialization 1.13 and
+  `androidx.core` 1.20 (#940, #950, #993, #1004); and GitHub Actions updates. 44 Dependabot PRs in
+  all since 0.12.0.
 - With the Library filtered to a series (`?series=`), each card and row now shows that series and
   the book's number in it, such as "Axis Chronological #6", instead of the book's primary series
   with a `+N` (#917). The unfiltered label is unchanged.
