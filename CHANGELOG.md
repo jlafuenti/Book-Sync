@@ -16,6 +16,11 @@ operator must do by hand rather than read about afterwards.
 
 ## [Unreleased]
 
+### Security
+
+- `semver`, a tool used only while building the web app, moves to 6.3.2, which fixes a slow
+  version-range parse (GHSA-rfgr-cjwv-66j6). It is not part of what the browser loads.
+
 ## [0.13.0] - 2026-12-23
 
 ### Added
