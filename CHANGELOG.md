@@ -20,6 +20,9 @@ operator must do by hand rather than read about afterwards.
 
 - `semver`, a tool used only while building the web app, moves to 6.3.2, which fixes a slow
   version-range parse (GHSA-rfgr-cjwv-66j6). It is not part of what the browser loads.
+- `glob` moves to 15.0.20 and `minimatch` to 11.0.31, both used only while building the web app.
+  This fixes ignore patterns that could be skipped (GHSA-c2rc-mfgr-7g6v, GHSA-hp5p-9wvv-f553) and
+  a slow pattern compile (GHSA-p9q2-3w37-w9wr). Neither is part of what the browser loads.
 
 ## [0.13.0] - 2026-12-23
 
